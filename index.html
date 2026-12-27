@@ -274,10 +274,8 @@ let supabaseClient = null;
 let allAnswers = [];
 let shuffledQuestions = [];
 let optionShuffleMaps = {};
-
-// 🆕 Защита от частых запросов
 let lastLoadTime = 0;
-const MIN_LOAD_INTERVAL = 3000; // Минимум 3 секунды между запросами
+const MIN_LOAD_INTERVAL = 3000;
 
 // ============================================
 // 🔷 SUPABASE
@@ -292,9 +290,12 @@ function getDeviceId() {
 }
 
 function initSupabase() {
+  console.log('🔧 initSupabase called');
   supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  console.log('✅ Supabase client created');
   
   if (myCode && ACCESS_CODES[myCode]) {
+    console.log('📱 Auto-login with code:', myCode);
     myName = ACCESS_CODES[myCode];
     shuffleQuestions();
     generateOptionShuffles();
@@ -302,9 +303,7 @@ function initSupabase() {
     if (VIP_CODES.includes(myCode)) {
       isHost = true; isAdmin = true;
       document.getElementById('admin-panel').style.display = 'block';
-      loadAllAnswers(true).then(() => {
-        showScreen('screen-results');
-      });
+      loadAllAnswers(true).then(() => showScreen('screen-results'));
     } else {
       isHost = false; isAdmin = false;
       loadMyAnswers().then(() => {
@@ -312,14 +311,18 @@ function initSupabase() {
         renderQuestion(currentQuestionIndex);
       });
     }
+  } else {
+    console.log('📱 No saved code, waiting for login');
   }
   
-  // 🆕 Real-time только на INSERT (меньше нагрузки)
   supabaseClient.channel('answers')
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'quiz_answers' }, () => {
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'quiz_answers' }, (payload) => {
+      console.log('📡 Real-time INSERT:', payload);
       loadAllAnswers();
     })
-    .subscribe();
+    .subscribe((status) => {
+      console.log('📡 Real-time status:', status);
+    });
 }
 
 function shuffleQuestions() {
@@ -343,20 +346,26 @@ function generateOptionShuffles() {
 }
 
 async function loadMyAnswers() {
-  if (!myCode || !supabaseClient) return;
-  const { data } = await supabaseClient.from('quiz_answers').select('*').eq('access_code', myCode);
+  if (!myCode || !supabaseClient) {
+    console.log('⚠️ loadMyAnswers skipped: myCode=', myCode, 'client=', !!supabaseClient);
+    return;
+  }
+  console.log('📥 Loading answers for:', myCode);
+  const { data, error } = await supabaseClient.from('quiz_answers').select('*').eq('access_code', myCode);
+  if (error) {
+    console.error('❌ loadMyAnswers error:', error);
+    return;
+  }
   myAnswers = {};
   (data || []).forEach(a => { 
     if (a.question_number > 0) myAnswers[a.question_number] = a.answer;
   });
+  console.log('✅ Loaded answers:', Object.keys(myAnswers).length);
   updateProgress();
 }
 
-// 🆕 Принудительная загрузка с защитой от спама
 async function loadAllAnswers(force = false) {
   if (!supabaseClient) return;
-  
-  // 🆕 Защита: не чаще чем раз в 3 секунды (если не force)
   const now = Date.now();
   if (!force && (now - lastLoadTime < MIN_LOAD_INTERVAL)) return;
   lastLoadTime = now;
@@ -364,17 +373,18 @@ async function loadAllAnswers(force = false) {
   try {
     const { data, error } = await supabaseClient.from('quiz_answers').select('*');
     if (error) {
-      console.warn('Load error:', error.message);
+      console.error('❌ loadAllAnswers error:', error);
       return;
     }
     allAnswers = data || [];
+    console.log('✅ Loaded all answers:', allAnswers.length);
     
     if (document.getElementById('screen-results').classList.contains('active')) {
       renderLeaderboard();
       updateResponders();
     }
   } catch (e) {
-    console.error('Load exception:', e);
+    console.error('❌ loadAllAnswers exception:', e);
   }
 }
 
@@ -384,15 +394,27 @@ async function loadAllAnswers(force = false) {
 async function submitCode() {
   const input = document.getElementById('access-code-input');
   const code = input.value.trim().toUpperCase();
+  console.log('🔑 submitCode:', code);
+  
   if (!code) return showToast('Введи код!', 'error');
   if (!ACCESS_CODES[code]) return showToast('Неверный код!', 'error');
   
   const deviceId = getDeviceId();
-  const { data: existingAnswers } = await supabaseClient
+  console.log('📱 Device ID:', deviceId);
+  
+  const { data: existingAnswers, error: checkError } = await supabaseClient
     .from('quiz_answers')
     .select('device_id')
     .eq('access_code', code)
     .limit(1);
+  
+  if (checkError) {
+    console.error('❌ Check error:', checkError);
+    showToast('⚠️ Ошибка проверки: ' + checkError.message, 'error');
+    return;
+  }
+  
+  console.log('📋 Existing answers:', existingAnswers);
   
   if (existingAnswers && existingAnswers.length > 0) {
     if (existingAnswers[0].device_id !== deviceId) {
@@ -404,6 +426,7 @@ async function submitCode() {
   myName = ACCESS_CODES[code];
   localStorage.setItem('iq_code', code);
   localStorage.setItem('iq_name', myName);
+  localStorage.setItem('iq_device_id', deviceId);
   
   shuffleQuestions();
   generateOptionShuffles();
@@ -421,6 +444,11 @@ async function submitCode() {
     showScreen('screen-quiz');
     renderQuestion(currentQuestionIndex);
   }
+}
+
+// Авто-вход
+if (myCode && ACCESS_CODES[myCode]) {
+  console.log('🔄 Auto-login on page load');
 }
 
 // ============================================
@@ -455,6 +483,8 @@ function renderQuestion(index) {
   const shuffledOrder = optionShuffleMaps[index];
   const answered = myAnswers[index+1] !== undefined;
   
+  console.log(`📝 Render question ${index+1}, answered:`, answered);
+  
   let html = `<div class="question-card">
     <div><span class="question-number">Вопрос ${index+1}/${shuffledQuestions.length}</span></div>
     <div class="question-text">${q.text}</div>
@@ -476,18 +506,29 @@ function renderQuestion(index) {
   
   container.innerHTML = html;
   updateProgress();
-  
-  // 🆕 Показываем кнопку "Закончить" если это последний вопрос и он отвечен
   showFinishButtonIfNeeded();
 }
 
 function selectAnswer(qNum, answerIndex) {
-  if (myAnswers[qNum] !== undefined) return;
+  console.log(`🎯 selectAnswer: qNum=${qNum}, answerIndex=${answerIndex}`);
+  console.log('   myCode:', myCode, 'myName:', myName);
+  console.log('   myAnswers[qNum]:', myAnswers[qNum]);
+  
+  if (myAnswers[qNum] !== undefined) {
+    console.log('⚠️ Already answered, skipping');
+    return;
+  }
+  
+  if (!myCode || !myName) {
+    console.error('❌ myCode or myName is missing!');
+    showToast('❌ Ошибка: не авторизован', 'error');
+    return;
+  }
+  
   myAnswers[qNum] = String(answerIndex);
   
   if (!quizStartTime) quizStartTime = Date.now();
   
-  // Мгновенная подсветка
   document.querySelectorAll('.option').forEach(btn => {
     btn.classList.add('disabled');
     btn.setAttribute('disabled', 'disabled');
@@ -500,31 +541,46 @@ function selectAnswer(qNum, answerIndex) {
   
   updateProgress();
   
-  // Вставка в базу в фоне
   const q = shuffledQuestions[qNum - 1];
   const isCorrect = answerIndex === q.correct;
+  const deviceId = getDeviceId();
   
-  supabaseClient.from('quiz_answers').insert({
+  const record = {
     question_number: qNum,
     access_code: myCode,
     nickname: myName,
-    device_id: getDeviceId(),
+    device_id: deviceId,
     answer: String(answerIndex),
     is_correct: isCorrect,
     points: isCorrect ? 1 : 0
-  }).catch(err => console.error('Insert error:', err));
+  };
   
-  // 🆕 Если это последний вопрос — сразу показываем кнопку "Закончить"
+  console.log('💾 Inserting record:', record);
+  
+  supabaseClient.from('quiz_answers').insert(record).then(({ data, error }) => {
+    if (error) {
+      console.error('❌ INSERT ERROR:', error);
+      showToast('❌ Ошибка сохранения: ' + error.message, 'error');
+    } else {
+      console.log('✅ Insert success:', data);
+      showToast('✅ Ответ сохранён!', 'success');
+    }
+  }).catch(err => {
+    console.error('❌ INSERT EXCEPTION:', err);
+    showToast('❌ Исключение: ' + err.message, 'error');
+  });
+  
   if (qNum === shuffledQuestions.length) {
     showFinishButtonIfNeeded();
   }
 }
 
-// 🆕 Функция показа кнопки "Закончить"
 function showFinishButtonIfNeeded() {
   const finishContainer = document.getElementById('finish-button-container');
   const isLastQuestion = (currentQuestionIndex === shuffledQuestions.length - 1);
   const isAnswered = myAnswers[currentQuestionIndex + 1] !== undefined;
+  
+  console.log(`🏁 showFinishButton: last=${isLastQuestion}, answered=${isAnswered}, finished=${quizFinished}`);
   
   if (isLastQuestion && isAnswered && !quizFinished) {
     finishContainer.classList.add('visible');
@@ -602,6 +658,7 @@ function showFinalScreen() {
     const seconds = elapsed % 60;
     document.getElementById('final-time').textContent = `${minutes}:${seconds.toString().padStart(2, '0')}`;
     
+    console.log('💾 Saving finish time:', elapsed);
     supabaseClient.from('quiz_answers').insert({
       question_number: 0,
       access_code: myCode,
@@ -610,7 +667,13 @@ function showFinalScreen() {
       answer: 'finished',
       is_correct: false,
       points: elapsed
-    }).catch(err => console.error('Insert error:', err));
+    }).then(({ data, error }) => {
+      if (error) {
+        console.error('❌ Finish time error:', error);
+      } else {
+        console.log('✅ Finish time saved:', data);
+      }
+    });
   }
   
   document.getElementById('rank-title').textContent = rank.title;
@@ -748,7 +811,6 @@ function updateResponders() {
 // ============================================
 // 🎮 АДМИН
 // ============================================
-// 🆕 Принудительное обновление с обходом debounce
 async function refreshLeaderboard() {
   if (!supabaseClient) return showToast('❌ Нет соединения', 'error');
   
@@ -757,18 +819,20 @@ async function refreshLeaderboard() {
   btn.textContent = '⏳ Загрузка...';
   btn.disabled = true;
   
+  console.log('🔄 Manual refresh started');
+  
   try {
-    // 🆕 Принудительный запрос в обход debounce
     const { data, error } = await supabaseClient.from('quiz_answers').select('*').order('answered_at', { ascending: false });
     if (error) throw error;
     
     allAnswers = data || [];
+    console.log('✅ Manual refresh loaded:', allAnswers.length, 'records');
     renderLeaderboard();
     updateResponders();
     
-    showToast('✅ Обновлено!', 'success');
+    showToast('✅ Обновлено! Записей: ' + allAnswers.length, 'success');
   } catch (e) {
-    console.error('Refresh error:', e);
+    console.error('❌ Refresh error:', e);
     showToast('❌ Ошибка: ' + e.message, 'error');
   } finally {
     btn.textContent = originalText;
