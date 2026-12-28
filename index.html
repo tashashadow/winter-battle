@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Кибер-дизайн: Зимний баттл 2026</title>
+<title>⚡ Кибер-дизайн: Зимний баттл 2026</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
@@ -49,12 +49,12 @@
   .btn-red { background: linear-gradient(135deg, #ff006e 0%, #ff4444 100%); color: white; }
   .btn-secondary { background: rgba(255,255,255,0.1); color: white; border: 2px solid rgba(255,255,255,0.2); }
   .btn-warning { background: linear-gradient(135deg, #ffa502 0%, #ff7f50 100%); color: #0f0c29; }
-  
+
   .progress-container { background: rgba(0,0,0,0.3); border-radius: 12px; padding: 16px; margin-bottom: 20px; }
   .progress-text { font-size: 14px; color: #00ffff; margin-bottom: 8px; font-weight: 600; }
   .progress-bar { height: 8px; background: rgba(255,255,255,0.1); border-radius: 4px; overflow: hidden; }
   .progress-fill { height: 100%; background: linear-gradient(90deg, #00ff88, #00cc66); transition: width 0.3s; }
-  
+
   .question-card { background: rgba(20,20,40,0.95); border: 2px solid rgba(0,255,255,0.3); border-radius: 24px; padding: 32px; margin-bottom: 20px;
     box-shadow: 0 10px 40px rgba(0,0,0,0.3), 0 0 30px rgba(0,255,255,0.1); }
   .question-number { display: inline-block; background: linear-gradient(135deg, #ff006e, #ff4444); color: white; padding: 8px 20px; border-radius: 20px;
@@ -67,13 +67,13 @@
   .option.selected { border-color: #ffd700 !important; background: rgba(255,215,0,0.25) !important; color: #ffd700 !important; box-shadow: 0 0 25px rgba(255,215,0,0.5); }
   .option.disabled { cursor: not-allowed; opacity: 0.55; }
   .answer-locked { margin-top: 16px; text-align: center; color: #00ff88; font-weight: 700; font-size: 15px; display: none; }
-  
+
   .finish-button-container { margin-top: 20px; display: none; }
   .finish-button-container.visible { display: block; animation: fadeIn 0.4s ease; }
-  
+
   .nav-buttons { display: flex; gap: 12px; margin-top: 20px; }
   .nav-buttons .btn { flex: 1; }
-  
+
   .leaderboard { background: rgba(20,20,40,0.95); border: 2px solid rgba(255,215,0,0.3); border-radius: 24px; padding: 32px; box-shadow: 0 20px 60px rgba(0,0,0,0.5); }
   .leaderboard h2 { text-align: center; font-size: 32px; margin-bottom: 24px;
     background: linear-gradient(135deg, #ffd700, #ff6b35);
@@ -91,7 +91,7 @@
   .leader-bar { height: 8px; background: rgba(255,255,255,0.1); border-radius: 4px; margin-top: 8px; overflow: hidden; }
   .leader-bar-fill { height: 100%; background: linear-gradient(90deg, #ffd700, #ff6b35); border-radius: 4px; transition: width 0.5s ease; }
   .speed-badge { display: inline-block; background: #00ffff; color: #0f0c29; padding: 4px 12px; border-radius: 12px; font-size: 12px; font-weight: 700; margin-left: 8px; }
-  
+
   .responders-panel { background: rgba(0,0,0,0.3); border: 2px solid rgba(0,255,255,0.2); border-radius: 16px; padding: 16px; margin-top: 20px; }
   .responders-title { font-size: 14px; font-weight: 700; color: #00ffff; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px;
     display: flex; justify-content: space-between; align-items: center; }
@@ -102,11 +102,11 @@
   .responder-lamp { width: 12px; height: 12px; border-radius: 50%; background: #555; box-shadow: inset 0 0 4px rgba(0,0,0,0.5); transition: all 0.3s; }
   .responder.answered .responder-lamp { background: #00ff88; box-shadow: 0 0 10px #00ff88, 0 0 20px rgba(0,255,136,0.5); }
   .responder-progress { font-size: 11px; color: #00ff88; margin-left: auto; }
-  
+
   .admin-panel { background: rgba(255,215,0,0.1); border: 2px dashed #ffd700; border-radius: 16px; padding: 20px; margin-top: 24px; }
   .admin-panel h3 { color: #ffd700; margin-bottom: 12px; }
   .admin-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 16px; }
-  
+
   .final-screen { text-align: center; padding: 40px 20px; }
   .final-screen .emoji { font-size: 100px; margin-bottom: 20px; animation: bounce 2s infinite; }
   @keyframes bounce { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-20px); } }
@@ -119,12 +119,12 @@
   .rank-desc { font-size: 16px; color: white; line-height: 1.5; }
   .final-buttons { display: flex; gap: 12px; margin-top: 20px; }
   .final-buttons .btn { flex: 1; }
-  
+
   .answers-screen { padding: 20px; }
   .answer-item { background: rgba(255,255,255,0.05); border-radius: 12px; padding: 16px; margin-bottom: 12px; border-left: 4px solid #00ff88; }
   .answer-question { font-weight: 700; margin-bottom: 8px; color: #00ffff; }
   .answer-correct { color: #00ff88; font-size: 14px; }
-  
+
   .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(100px);
     background: #0f0c29; color: white; padding: 16px 24px; border-radius: 12px; font-weight: 700; opacity: 0;
     transition: all 0.3s; z-index: 1000; border: 2px solid #ffd700; max-width: 90vw; }
@@ -284,10 +284,13 @@ let lastLoadTime = 0;
 let lastLoadFailed = false;
 let _finalScreenShown = false;
 let _hostPollTimer = null;
+let _loadAllInFlight = null;
+
 const MIN_LOAD_INTERVAL = 500;
-const REQUEST_TIMEOUT_MS = 20000;
+const REQUEST_TIMEOUT_MS = 30000;
 const ANSWER_SAVE_TIMEOUT_MS = 20000;
 const ANSWER_CHECK_TIMEOUT_MS = 10000;
+const HOST_POLL_INTERVAL_MS = 10000;
 
 // ============================================
 // 🔷 УТИЛИТЫ
@@ -306,6 +309,19 @@ function safeParseJSON(str, fallback) {
     const v = JSON.parse(str);
     return (v === null || v === undefined) ? fallback : v;
   } catch (e) { return fallback; }
+}
+
+function saveCache(key, value) {
+  try { sessionStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+}
+
+function loadCache(key) {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v : null;
+  } catch (e) { return null; }
 }
 
 // 🔧 Без .finally — совместимо со старыми WebView/Safari
@@ -467,45 +483,79 @@ async function loadMyAnswers() {
 
 async function loadAllAnswers(force) {
   if (!supabaseClient) { lastLoadFailed = true; return false; }
+
+  // 🔧 Защита от параллельных запросов: если уже идёт — ждём его
+  if (_loadAllInFlight) {
+    return _loadAllInFlight;
+  }
+
   const now = Date.now();
   if (!force && (now - lastLoadTime < MIN_LOAD_INTERVAL)) {
     return !lastLoadFailed;
   }
   lastLoadTime = now;
 
-  try {
-    const res = await withTimeout(
-      supabaseClient
-        .from('quiz_answers')
-        .select('id, question_number, access_code, nickname, answer, is_correct, points, answered_at')
-        .order('answered_at', { ascending: false })
-        .limit(5000),
-      REQUEST_TIMEOUT_MS,
-      'Таймаут загрузки рейтинга'
-    );
+  _loadAllInFlight = (async function() {
+    try {
+      const res = await withTimeout(
+        supabaseClient
+          .from('quiz_answers')
+          .select('question_number, access_code, nickname, answer, is_correct, points')
+          .order('answered_at', { ascending: false })
+          .limit(2000),
+        REQUEST_TIMEOUT_MS,
+        'Таймаут загрузки рейтинга'
+      );
 
-    if (res.error) {
-      console.error('❌ loadAllAnswers error:', res.error);
+      if (res.error) {
+        console.error('❌ loadAllAnswers error:', res.error);
+        lastLoadFailed = true;
+        const cached = loadCache('iq_cache_all_answers');
+        if (cached && cached.length > 0) {
+          allAnswers = cached;
+          console.log('📦 Использую кеш рейтинга, записей:', cached.length);
+          if (document.getElementById('screen-results').classList.contains('active')) {
+            renderLeaderboard();
+            updateResponders();
+          }
+          return true;
+        }
+        showToast('❌ Ошибка загрузки рейтинга: ' + (res.error.message || 'неизвестно'), 'error');
+        return false;
+      }
+
+      allAnswers = res.data || [];
+      lastLoadFailed = false;
+      saveCache('iq_cache_all_answers', allAnswers);
+      console.log('✅ Loaded all answers:', allAnswers.length);
+
+      if (document.getElementById('screen-results').classList.contains('active')) {
+        renderLeaderboard();
+        updateResponders();
+      }
+      return true;
+    } catch (e) {
+      console.error('❌ loadAllAnswers exception:', e);
       lastLoadFailed = true;
-      showToast('❌ Ошибка загрузки рейтинга: ' + (res.error.message || 'неизвестно'), 'error');
+      const cached = loadCache('iq_cache_all_answers');
+      if (cached && cached.length > 0) {
+        allAnswers = cached;
+        console.log('📦 Использую кеш рейтинга после таймаута, записей:', cached.length);
+        if (document.getElementById('screen-results').classList.contains('active')) {
+          renderLeaderboard();
+          updateResponders();
+        }
+        showToast('⏳ Медленная сеть. Показан кеш.', 'error');
+        return true;
+      }
+      showToast('⏳ Долго грузится рейтинг. Попробуй «Обновить».', 'error');
       return false;
+    } finally {
+      _loadAllInFlight = null;
     }
+  })();
 
-    allAnswers = res.data || [];
-    lastLoadFailed = false;
-    console.log('✅ Loaded all answers:', allAnswers.length);
-
-    if (document.getElementById('screen-results').classList.contains('active')) {
-      renderLeaderboard();
-      updateResponders();
-    }
-    return true;
-  } catch (e) {
-    console.error('❌ loadAllAnswers exception:', e);
-    lastLoadFailed = true;
-    showToast('⏳ Долго грузится рейтинг. Попробуй «Обновить».', 'error');
-    return false;
-  }
+  return _loadAllInFlight;
 }
 
 // ============================================
@@ -673,7 +723,6 @@ async function selectAnswer(qNum, answerIndex) {
   if (!q) return;
   const isCorrect = answerIndex === q.correct;
 
-  // Копия (ES5-совместимо)
   const prevAnswers = {};
   Object.keys(myAnswers).forEach(function(k) { prevAnswers[k] = myAnswers[k]; });
 
@@ -699,7 +748,6 @@ async function selectAnswer(qNum, answerIndex) {
       'Таймаут сохранения ответа'
     );
 
-    // 23505 = дубликат idempotency_key → ответ уже сохранён ранее. Это OK.
     if (res.error && res.error.code !== '23505') {
       throw res.error;
     }
@@ -872,7 +920,6 @@ function showAnswers() {
 // 🏆 РЕЙТИНГ
 // ============================================
 function calculateScores() {
-  // allAnswers отсортирован desc по answered_at → переворачиваем, чтобы ранние были первыми
   const asc = allAnswers.slice().reverse();
 
   const perStudent = {};
@@ -1023,6 +1070,8 @@ function startHostPolling() {
   if (!isHost) return;
   _hostPollTimer = setInterval(function() {
     if (document.getElementById('screen-results').classList.contains('active')) {
+      // 🔧 Не запускаем, если предыдущий ещё висит
+      if (_loadAllInFlight) return;
       loadAllAnswers(true).then(function(ok) {
         if (ok) {
           renderLeaderboard();
@@ -1030,7 +1079,7 @@ function startHostPolling() {
         }
       });
     }
-  }, 5000);
+  }, HOST_POLL_INTERVAL_MS);
 }
 
 function stopHostPolling() {
@@ -1040,7 +1089,6 @@ function stopHostPolling() {
 async function refreshLeaderboard(ev) {
   if (!supabaseClient) return showToast('❌ Нет соединения', 'error');
 
-  // 🔧 Без ?. — совместимость со старыми браузерами
   const btn = (ev && ev.target) || document.querySelector('[onclick*="refreshLeaderboard"]');
   const originalText = btn ? btn.textContent : '';
   if (btn) { btn.textContent = '⏳ Загрузка...'; btn.disabled = true; }
@@ -1075,6 +1123,8 @@ async function forceReset() {
     quizStartTime = null;
     quizFinished = false;
     _finalScreenShown = false;
+
+    try { sessionStorage.removeItem('iq_cache_all_answers'); } catch (e) {}
 
     const keysToRemove = [];
     for (let i = 0; i < localStorage.length; i++) {
