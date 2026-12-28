@@ -118,7 +118,6 @@
   .rank-title { font-size: 28px; font-weight: 900; color: #ffd700; margin-bottom: 12px; }
   .rank-desc { font-size: 16px; color: white; line-height: 1.5; }
 
-  /* 🔧 Индикатор синхронизации */
   .sync-box { background: rgba(0,0,0,0.4); border: 2px solid rgba(255,255,255,0.15); border-radius: 16px;
     padding: 20px; margin: 16px 0; display: flex; align-items: center; gap: 14px; justify-content: center;
     transition: all 0.3s; }
@@ -128,7 +127,6 @@
   .sync-spinner { width: 24px; height: 24px; border: 3px solid rgba(255,255,255,0.2);
     border-top-color: #ffa502; border-radius: 50%; animation: spin 0.8s linear infinite; flex-shrink: 0; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .sync-icon { font-size: 24px; flex-shrink: 0; }
   .sync-text { font-size: 16px; font-weight: 700; text-align: left; }
   .sync-text small { display: block; font-size: 13px; font-weight: 600; color: #aaa; margin-top: 4px; }
   .sync-box.ok .sync-text { color: #00ff88; }
@@ -206,7 +204,6 @@
           <div class="rank-desc" id="rank-desc">—</div>
         </div>
 
-        <!-- 🔧 Индикатор синхронизации -->
         <div class="sync-box syncing" id="sync-box">
           <div class="sync-spinner" id="sync-spinner"></div>
           <div class="sync-text" id="sync-text">
@@ -304,6 +301,7 @@ let isAdmin = false;
 let currentQuestionIndex = 0;
 let myAnswers = {};
 let quizStartTime = null;
+let finalElapsed = null; // 🔧 зафиксированное время
 let quizFinished = false;
 let supabaseClient = null;
 let allAnswers = [];
@@ -411,6 +409,13 @@ function isDuplicateError(error) {
   return code === '23505' || status === 409 || /duplicate key/i.test(msg) || /409/.test(code);
 }
 
+function formatTime(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const mm = Math.floor(s / 60);
+  const ss = s % 60;
+  return mm + ':' + (ss < 10 ? '0' + ss : ss);
+}
+
 // ============================================
 // 🔷 SHUFFLE
 // ============================================
@@ -492,8 +497,11 @@ function initSupabase() {
     } else {
       isHost = false; isAdmin = false;
 
+      // 🔧 Таймер и фиксация времени
       const savedStart = localStorage.getItem('iq_start_time');
       if (savedStart) quizStartTime = parseInt(savedStart, 10);
+      const savedFinalTime = localStorage.getItem('iq_final_time');
+      if (savedFinalTime !== null) finalElapsed = parseInt(savedFinalTime, 10);
 
       loadPending();
 
@@ -767,6 +775,12 @@ async function submitCode() {
   const total = shuffledQuestions.length || QUESTIONS.length;
   const answeredCount = Object.keys(myAnswers).length;
 
+  // 🔧 Восстановление времени
+  const savedStart = localStorage.getItem('iq_start_time');
+  if (savedStart) quizStartTime = parseInt(savedStart, 10);
+  const savedFinalTime = localStorage.getItem('iq_final_time');
+  if (savedFinalTime !== null) finalElapsed = parseInt(savedFinalTime, 10);
+
   if (answeredCount >= total) {
     console.log('🔄 submitCode: все ответы есть, показываем финал');
     showFinalScreen();
@@ -778,9 +792,6 @@ async function submitCode() {
     showFinalScreen();
     return;
   }
-
-  const savedStart = localStorage.getItem('iq_start_time');
-  if (savedStart) quizStartTime = parseInt(savedStart, 10);
 
   const savedQ = parseInt(localStorage.getItem('iq_last_question') || '1', 10);
   const startIdx = (savedQ >= 1 && savedQ <= total) ? savedQ - 1 : 0;
@@ -804,7 +815,7 @@ function logout() {
   stopHostPolling();
 
   const keysToRemove = ['iq_code', 'iq_name', 'iq_last_question', 'iq_finished',
-    'iq_finished_inserted', 'iq_start_time'];
+    'iq_finished_inserted', 'iq_start_time', 'iq_final_time'];
   if (myCode) {
     keysToRemove.push('iq_shuffle_' + myCode, 'iq_options_' + myCode);
   }
@@ -814,6 +825,7 @@ function logout() {
   myName = null;
   myAnswers = {};
   quizStartTime = null;
+  finalElapsed = null;
   quizFinished = false;
   currentQuestionIndex = 0;
   isHost = false;
@@ -933,7 +945,6 @@ function goToFinalScreen() {
     return;
   }
 
-  // 🔧 Сразу показываем финал — по данным из памяти
   showFinalScreen();
 }
 
@@ -975,7 +986,6 @@ function getRank(percent) {
   return { title: '👑 Повелитель пикселей и UX', desc: 'Абсолютный чемпион «Битвы интерфейсов»! Ни одного бага, идеальный адаптив и стопроцентное попадание во все вопросы.' };
 }
 
-// 🔧 Обновление индикатора синхронизации
 function setSyncState(state, subtext) {
   const box = document.getElementById('sync-box');
   const spinner = document.getElementById('sync-spinner');
@@ -1006,7 +1016,32 @@ function setSyncState(state, subtext) {
   }
 }
 
-// 🔧 Фоновая синхронизация после показа финала
+function renderFinalScoreFromDB() {
+  const total = shuffledQuestions.length || QUESTIONS.length;
+  let correct = 0;
+  let answeredCount = 0;
+
+  Object.keys(myAnswers).forEach(function(qNumStr) {
+    const qNum = parseInt(qNumStr, 10);
+    const q = shuffledQuestions[qNum - 1];
+    if (q) {
+      answeredCount++;
+      if (parseInt(myAnswers[qNumStr], 10) === q.correct) correct++;
+    }
+  });
+
+  const percent = total > 0 ? Math.round((correct / total) * 100) : 0;
+  const rank = getRank(percent);
+
+  document.getElementById('final-correct').textContent = correct + ' из ' + total + ' (' + percent + '%)';
+  document.getElementById('final-time').textContent = finalElapsed !== null ? formatTime(finalElapsed) : '—';
+  document.getElementById('rank-title').textContent = rank.title;
+  document.getElementById('rank-desc').textContent = rank.desc;
+
+  return { correct: correct, answered: answeredCount, percent: percent };
+}
+
+// 🔧 Синхронизация: очередь → проверка БД → finished → снова проверка
 async function syncAfterFinal() {
   if (!supabaseClient || !myCode) {
     setSyncState('ok', 'Локально всё сохранено');
@@ -1015,24 +1050,29 @@ async function syncAfterFinal() {
 
   setSyncState('syncing', 'Не закрывай страницу');
 
-  // Отправляем очередь
-  if (pendingAnswers.length > 0) {
-    await flushAnswers();
-  }
+  const total = shuffledQuestions.length || QUESTIONS.length;
 
-  // Если очередь всё ещё не пуста — пробуем ещё раз
-  if (pendingAnswers.length > 0) {
-    await flushAnswers();
-  }
+  // 1. Отправляем очередь
+  if (pendingAnswers.length > 0) await flushAnswers();
+  if (pendingAnswers.length > 0) await flushAnswers();
 
   if (pendingAnswers.length > 0) {
     setSyncState('fail', 'Осталось ' + pendingAnswers.length + ' ответов. Нажми «Повторить»');
     return;
   }
 
-  // Отправляем finished (если ещё не)
-  if (localStorage.getItem('iq_finished_inserted') !== 'true' && quizStartTime) {
-    const elapsed = Math.floor((Date.now() - quizStartTime) / 1000);
+  // 2. Проверяем, сколько реально в БД
+  await loadMyAnswers();
+  const dbCount = Object.keys(myAnswers).length;
+
+  if (dbCount < total) {
+    setSyncState('fail', 'В базе ' + dbCount + ' из ' + total + ' ответов. Нажми «Повторить»');
+    renderFinalScoreFromDB();
+    return;
+  }
+
+  // 3. Отправляем finished (только теперь!)
+  if (localStorage.getItem('iq_finished_inserted') !== 'true') {
     try {
       localStorage.setItem('iq_finished_inserted', 'true');
       const res = await withTimeout(
@@ -1043,7 +1083,7 @@ async function syncAfterFinal() {
           device_id: getDeviceId(),
           answer: 'finished',
           is_correct: false,
-          points: elapsed,
+          points: finalElapsed !== null ? finalElapsed : 0,
           idempotency_key: myCode + ':0'
         }),
         ANSWER_BATCH_TIMEOUT_MS,
@@ -1060,52 +1100,37 @@ async function syncAfterFinal() {
     }
   }
 
+  renderFinalScoreFromDB();
   setSyncState('ok', 'Результат в базе');
 }
 
-// 🔧 Кнопка «Повторить отправку»
 async function retrySync() {
   if (!supabaseClient || !myCode) return;
   setSyncState('syncing', 'Повторная попытка...');
   await syncAfterFinal();
 }
 
-async function showFinalScreen() {
+function showFinalScreen() {
   if (_finalScreenShown) return;
   _finalScreenShown = true;
 
   quizFinished = true;
   localStorage.setItem('iq_finished', 'true');
 
-  const total = shuffledQuestions.length || QUESTIONS.length;
-  let correct = 0;
-  Object.keys(myAnswers).forEach(function(qNumStr) {
-    const qNum = parseInt(qNumStr, 10);
-    const q = shuffledQuestions[qNum - 1];
-    if (q && parseInt(myAnswers[qNumStr], 10) === q.correct) correct++;
-  });
-
-  const percent = total > 0 ? Math.round((correct / total) * 100) : 0;
-  const rank = getRank(percent);
-
-  document.getElementById('final-correct').textContent = correct + ' из ' + total + ' (' + percent + '%)';
-
-  if (quizStartTime) {
-    const elapsed = Math.floor((Date.now() - quizStartTime) / 1000);
-    const minutes = Math.floor(elapsed / 60);
-    const seconds = elapsed % 60;
-    const secStr = seconds < 10 ? '0' + seconds : String(seconds);
-    document.getElementById('final-time').textContent = minutes + ':' + secStr;
+  // 🔧 Фиксируем время ОДИН РАЗ и сохраняем
+  if (finalElapsed === null) {
+    if (quizStartTime) {
+      finalElapsed = Math.max(0, Math.floor((Date.now() - quizStartTime) / 1000));
+    } else {
+      finalElapsed = 0;
+    }
+    localStorage.setItem('iq_final_time', finalElapsed);
   }
 
-  document.getElementById('rank-title').textContent = rank.title;
-  document.getElementById('rank-desc').textContent = rank.desc;
-
-  // 🔧 Показываем экран — индикатор в состоянии "синхронизация"
+  renderFinalScoreFromDB();
   setSyncState('syncing', 'Не закрывай страницу');
   showScreen('screen-final');
 
-  // 🔧 Запускаем фоновую синхронизацию
   syncAfterFinal();
 }
 
@@ -1217,9 +1242,7 @@ function renderLeaderboard() {
     const speedBadge = s.isFastest ? '<span class="speed-badge">⚡ САМЫЙ БЫСТРЫЙ</span>' : '';
     let timeText = '';
     if (s.time !== null) {
-      const mm = Math.floor(s.time / 60);
-      const ss = s.time % 60;
-      timeText = ' | ⏱ ' + mm + ':' + (ss < 10 ? '0' + ss : ss);
+      timeText = ' | ⏱ ' + formatTime(s.time);
     }
     const denom = Math.max(s.answered, totalQ);
     return '<div class="leader-item ' + cls + '">'
@@ -1330,6 +1353,7 @@ async function forceReset() {
     myAnswers = {};
     currentQuestionIndex = 0;
     quizStartTime = null;
+    finalElapsed = null;
     quizFinished = false;
     _finalScreenShown = false;
 
@@ -1340,6 +1364,7 @@ async function forceReset() {
       const key = localStorage.key(i);
       if (key && (key === 'iq_last_question' || key === 'iq_finished' ||
           key === 'iq_finished_inserted' || key === 'iq_start_time' ||
+          key === 'iq_final_time' ||
           key.indexOf('iq_shuffle_') === 0 || key.indexOf('iq_options_') === 0 ||
           key.indexOf('iq_pending_') === 0)) {
         keysToRemove.push(key);
