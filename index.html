@@ -216,7 +216,7 @@
   <div class="admin-panel" id="admin-panel" style="display:none;">
     <h3>🎮 ПАНЕЛЬ ВЕДУЩЕГО</h3>
     <div class="admin-controls">
-      <button class="btn btn-secondary" onclick="refreshLeaderboard()">🔄 ОБНОВИТЬ РЕЙТИНГ</button>
+      <button class="btn btn-secondary" onclick="refreshLeaderboard(event)">🔄 ОБНОВИТЬ РЕЙТИНГ</button>
       <button class="btn btn-blue" onclick="showAnswers()">📝 ОТВЕТЫ</button>
       <button class="btn btn-warning" onclick="forceReset()">⚠️ СБРОС</button>
       <button class="btn btn-red" onclick="logout()">🚪 ВЫЙТИ</button>
@@ -294,42 +294,69 @@ function getDeviceId() {
   return id;
 }
 
+function safeParseJSON(str, fallback) {
+  try {
+    const v = JSON.parse(str);
+    return v ?? fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function restoreOrGenerateShuffle() {
+  const savedShuffle = localStorage.getItem('iq_shuffle_' + myCode);
+  const savedOptions = localStorage.getItem('iq_options_' + myCode);
+
+  if (savedShuffle && savedOptions) {
+    const parsedShuffle = safeParseJSON(savedShuffle, null);
+    const parsedOptions = safeParseJSON(savedOptions, null);
+
+    const validShuffle = Array.isArray(parsedShuffle)
+      && parsedShuffle.length === QUESTIONS.length
+      && parsedShuffle.every(q => q && typeof q.text === 'string' && Array.isArray(q.options));
+
+    const validOptions = parsedOptions
+      && typeof parsedOptions === 'object'
+      && Object.keys(parsedOptions).length === QUESTIONS.length;
+
+    if (validShuffle && validOptions) {
+      shuffledQuestions = parsedShuffle;
+      optionShuffleMaps = parsedOptions;
+      return;
+    }
+  }
+
+  shuffleQuestions();
+  generateOptionShuffles();
+  localStorage.setItem('iq_shuffle_' + myCode, JSON.stringify(shuffledQuestions));
+  localStorage.setItem('iq_options_' + myCode, JSON.stringify(optionShuffleMaps));
+}
+
 function initSupabase() {
   console.log('🔧 initSupabase called');
   supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-  
+
   if (myCode && ACCESS_CODES[myCode]) {
     myName = ACCESS_CODES[myCode];
-    
-    // 🆕 Пробуем восстановить сохранённый порядок вопросов
-    const savedShuffle = localStorage.getItem('iq_shuffle_' + myCode);
-    const savedOptions = localStorage.getItem('iq_options_' + myCode);
-    
-    if (savedShuffle && savedOptions) {
-      console.log('🔄 Restoring saved shuffle');
-      shuffledQuestions = JSON.parse(savedShuffle);
-      optionShuffleMaps = JSON.parse(savedOptions);
-    } else {
-      console.log('🎲 Generating new shuffle');
-      shuffleQuestions();
-      generateOptionShuffles();
-      // 🆕 Сохраняем порядок
-      localStorage.setItem('iq_shuffle_' + myCode, JSON.stringify(shuffledQuestions));
-      localStorage.setItem('iq_options_' + myCode, JSON.stringify(optionShuffleMaps));
-    }
-    
+    restoreOrGenerateShuffle();
+
     if (VIP_CODES.includes(myCode)) {
       isHost = true; isAdmin = true;
       document.getElementById('admin-panel').style.display = 'block';
       loadAllAnswers(true).then(() => showScreen('screen-results'));
     } else {
       isHost = false; isAdmin = false;
+
+      // 🔧 Восстановление таймера
+      const savedStart = localStorage.getItem('iq_start_time');
+      if (savedStart) quizStartTime = parseInt(savedStart);
+
       loadMyAnswers().then(() => {
         showScreen('screen-quiz');
-        
+
         const savedFinished = localStorage.getItem('iq_finished');
         const savedQuestion = parseInt(localStorage.getItem('iq_last_question') || '1');
-        
+
         if (savedFinished === 'true') {
           console.log('🔄 Restoring finished state');
           showFinalScreen();
@@ -343,7 +370,7 @@ function initSupabase() {
       });
     }
   }
-  
+
   supabaseClient.channel('answers')
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'quiz_answers' }, () => {
       loadAllAnswers();
@@ -376,7 +403,7 @@ async function loadMyAnswers() {
   const { data, error } = await supabaseClient.from('quiz_answers').select('*').eq('access_code', myCode);
   if (error) { console.error('❌ loadMyAnswers error:', error); return; }
   myAnswers = {};
-  (data || []).forEach(a => { 
+  (data || []).forEach(a => {
     if (a.question_number > 0) myAnswers[a.question_number] = a.answer;
   });
   updateProgress();
@@ -387,17 +414,17 @@ async function loadAllAnswers(force = false) {
   const now = Date.now();
   if (!force && (now - lastLoadTime < MIN_LOAD_INTERVAL)) return;
   lastLoadTime = now;
-  
+
   try {
     const { data, error } = await supabaseClient
       .from('quiz_answers')
       .select('*')
       .order('answered_at', { ascending: false });
-    
+
     if (error) { console.error('❌ loadAllAnswers error:', error); return; }
     allAnswers = data || [];
     console.log('✅ Loaded all answers:', allAnswers.length);
-    
+
     if (document.getElementById('screen-results').classList.contains('active')) {
       renderLeaderboard();
       updateResponders();
@@ -409,41 +436,40 @@ async function loadAllAnswers(force = false) {
 // 🎫 ВХОД
 // ============================================
 async function submitCode() {
+  if (!supabaseClient) return showToast('⏳ Подожди, соединение ещё не готово...', 'error');
+
   const input = document.getElementById('access-code-input');
   const code = input.value.trim().toUpperCase();
   if (!code) return showToast('Введи код!', 'error');
   if (!ACCESS_CODES[code]) return showToast('Неверный код!', 'error');
-  
+
   const deviceId = getDeviceId();
   const { data: existingAnswers, error: checkError } = await supabaseClient
     .from('quiz_answers')
     .select('device_id')
     .eq('access_code', code)
     .limit(1);
-  
+
   if (checkError) {
     showToast('⚠️ Ошибка проверки: ' + checkError.message, 'error');
     return;
   }
-  
+
   if (existingAnswers && existingAnswers.length > 0) {
     if (existingAnswers[0].device_id !== deviceId) {
       return showToast('⚠️ Этот код уже использован на другом устройстве!', 'error');
     }
   }
-  
+
   myCode = code;
   myName = ACCESS_CODES[code];
   localStorage.setItem('iq_code', code);
   localStorage.setItem('iq_name', myName);
   localStorage.setItem('iq_device_id', deviceId);
-  
-  // 🆕 Генерируем новый порядок и сохраняем
-  shuffleQuestions();
-  generateOptionShuffles();
-  localStorage.setItem('iq_shuffle_' + myCode, JSON.stringify(shuffledQuestions));
-  localStorage.setItem('iq_options_' + myCode, JSON.stringify(optionShuffleMaps));
-  
+
+  // 🔧 НЕ сбрасываем shuffle, если он уже есть для этого кода
+  restoreOrGenerateShuffle();
+
   if (VIP_CODES.includes(code)) {
     isHost = true; isAdmin = true;
     document.getElementById('admin-panel').style.display = 'block';
@@ -455,7 +481,15 @@ async function submitCode() {
     showToast(`⚡ ${myName} готов к баттлу!`, 'success');
     await loadMyAnswers();
     showScreen('screen-quiz');
-    renderQuestion(0);
+
+    // 🔧 Восстановление таймера и последнего вопроса
+    const savedStart = localStorage.getItem('iq_start_time');
+    if (savedStart) quizStartTime = parseInt(savedStart);
+
+    const savedQ = parseInt(localStorage.getItem('iq_last_question') || '1');
+    const startIdx = (savedQ >= 1 && savedQ <= shuffledQuestions.length) ? savedQ - 1 : 0;
+    currentQuestionIndex = startIdx;
+    renderQuestion(startIdx);
   }
 }
 
@@ -468,6 +502,8 @@ function logout() {
   localStorage.removeItem('iq_name');
   localStorage.removeItem('iq_last_question');
   localStorage.removeItem('iq_finished');
+  localStorage.removeItem('iq_finished_inserted');
+  localStorage.removeItem('iq_start_time');
   localStorage.removeItem('iq_shuffle_' + myCode);
   localStorage.removeItem('iq_options_' + myCode);
   myCode = null;
@@ -493,13 +529,14 @@ function renderQuestion(index) {
   const q = shuffledQuestions[index];
   const container = document.getElementById('question-container');
   const shuffledOrder = optionShuffleMaps[index];
+  if (!shuffledOrder) return; // safety
   const answered = myAnswers[index+1] !== undefined;
-  
+
   let html = `<div class="question-card">
     <div><span class="question-number">Вопрос ${index+1}/${shuffledQuestions.length}</span></div>
     <div class="question-text">${q.text}</div>
     <div class="options">`;
-  
+
   shuffledOrder.forEach((origIdx) => {
     const isThisAnswer = myAnswers[index+1] === String(origIdx);
     let cls = 'option';
@@ -509,11 +546,11 @@ function renderQuestion(index) {
     }
     html += `<button class="${cls}" data-orig="${origIdx}" onclick="selectAnswer(${index+1}, ${origIdx})" ${answered ? 'disabled' : ''}>${q.options[origIdx]}</button>`;
   });
-  
+
   html += `</div>
     <div class="answer-locked" id="answer-locked" style="${answered ? 'display:block' : ''}">✅ Ответ зафиксирован</div>
   </div>`;
-  
+
   container.innerHTML = html;
   updateProgress();
   showFinishButtonIfNeeded();
@@ -525,12 +562,19 @@ function selectAnswer(qNum, answerIndex) {
     showToast('❌ Ошибка: не авторизован', 'error');
     return;
   }
-  
+  if (!supabaseClient) {
+    showToast('⏳ Соединение не готово', 'error');
+    return;
+  }
+
   myAnswers[qNum] = String(answerIndex);
-  if (!quizStartTime) quizStartTime = Date.now();
-  
+  if (!quizStartTime) {
+    quizStartTime = Date.now();
+    localStorage.setItem('iq_start_time', quizStartTime);
+  }
+
   localStorage.setItem('iq_last_question', qNum);
-  
+
   document.querySelectorAll('.option').forEach(btn => {
     btn.classList.add('disabled');
     btn.setAttribute('disabled', 'disabled');
@@ -540,12 +584,12 @@ function selectAnswer(qNum, answerIndex) {
   });
   const lockedMsg = document.getElementById('answer-locked');
   if (lockedMsg) lockedMsg.style.display = 'block';
-  
+
   updateProgress();
-  
+
   const q = shuffledQuestions[qNum - 1];
   const isCorrect = answerIndex === q.correct;
-  
+
   supabaseClient.from('quiz_answers').insert({
     question_number: qNum,
     access_code: myCode,
@@ -554,16 +598,31 @@ function selectAnswer(qNum, answerIndex) {
     answer: String(answerIndex),
     is_correct: isCorrect,
     points: isCorrect ? 1 : 0
-  }).then(({ data, error }) => {
+  }).then(({ error }) => {
     if (error) {
       console.error('❌ INSERT ERROR:', error);
+      // 🔧 Откат блокировки при ошибке
+      delete myAnswers[qNum];
+      document.querySelectorAll('.option').forEach(btn => {
+        btn.classList.remove('disabled', 'selected');
+        btn.removeAttribute('disabled');
+      });
+      const locked = document.getElementById('answer-locked');
+      if (locked) locked.style.display = 'none';
+      updateProgress();
       showToast('❌ Ошибка сохранения: ' + error.message, 'error');
     }
   }).catch(err => {
     console.error('❌ INSERT EXCEPTION:', err);
+    delete myAnswers[qNum];
+    document.querySelectorAll('.option').forEach(btn => {
+      btn.classList.remove('disabled', 'selected');
+      btn.removeAttribute('disabled');
+    });
+    updateProgress();
     showToast('❌ Исключение: ' + err.message, 'error');
   });
-  
+
   if (qNum === shuffledQuestions.length) {
     showFinishButtonIfNeeded();
   }
@@ -573,7 +632,7 @@ function showFinishButtonIfNeeded() {
   const finishContainer = document.getElementById('finish-button-container');
   const isLastQuestion = (currentQuestionIndex === shuffledQuestions.length - 1);
   const isAnswered = myAnswers[currentQuestionIndex + 1] !== undefined;
-  
+
   if (isLastQuestion && isAnswered && !quizFinished) {
     finishContainer.classList.add('visible');
   } else {
@@ -638,37 +697,49 @@ function getRank(percent) {
 function showFinalScreen() {
   quizFinished = true;
   localStorage.setItem('iq_finished', 'true');
-  
+
   const correct = Object.entries(myAnswers).filter(([qNum, answer]) => {
     const q = shuffledQuestions[parseInt(qNum) - 1];
-    return parseInt(answer) === q.correct;
+    return q && parseInt(answer) === q.correct;
   }).length;
-  
+
   const percent = Math.round((correct / shuffledQuestions.length) * 100);
   const rank = getRank(percent);
-  
+
   document.getElementById('final-correct').textContent = `${correct} из ${shuffledQuestions.length} (${percent}%)`;
-  
+
   if (quizStartTime) {
     const elapsed = Math.floor((Date.now() - quizStartTime) / 1000);
     const minutes = Math.floor(elapsed / 60);
     const seconds = elapsed % 60;
     document.getElementById('final-time').textContent = `${minutes}:${seconds.toString().padStart(2, '0')}`;
-    
-    supabaseClient.from('quiz_answers').insert({
-      question_number: 0,
-      access_code: myCode,
-      nickname: myName,
-      device_id: getDeviceId(),
-      answer: 'finished',
-      is_correct: false,
-      points: elapsed
-    }).catch(err => console.error('❌ Finish exception:', err));
+
+    // 🔧 Защита от повторной вставки finished
+    if (localStorage.getItem('iq_finished_inserted') !== 'true' && supabaseClient) {
+      localStorage.setItem('iq_finished_inserted', 'true');
+      supabaseClient.from('quiz_answers').insert({
+        question_number: 0,
+        access_code: myCode,
+        nickname: myName,
+        device_id: getDeviceId(),
+        answer: 'finished',
+        is_correct: false,
+        points: elapsed
+      }).then(({ error }) => {
+        if (error) {
+          console.error('❌ Finish insert error:', error);
+          localStorage.removeItem('iq_finished_inserted'); // дать шанс повторить
+        }
+      }).catch(err => {
+        console.error('❌ Finish exception:', err);
+        localStorage.removeItem('iq_finished_inserted');
+      });
+    }
   }
-  
+
   document.getElementById('rank-title').textContent = rank.title;
   document.getElementById('rank-desc').textContent = rank.desc;
-  
+
   showScreen('screen-final');
 }
 
@@ -693,22 +764,25 @@ function showAnswers() {
 function calculateScores() {
   const scores = {};
   const times = {};
-  
+
   allAnswers.forEach(a => {
     if (VIP_CODES.includes(a.access_code)) return;
-    
+
     if (a.question_number === 0 && a.answer === 'finished') {
-      times[a.access_code] = a.points;
+      // 🔧 Берём минимальное время (защита от дублей)
+      if (!times[a.access_code] || a.points < times[a.access_code]) {
+        times[a.access_code] = a.points;
+      }
       return;
     }
-    
+
     if (!scores[a.access_code]) {
       scores[a.access_code] = { name: a.nickname, correctSet: new Set(), answeredSet: new Set() };
     }
     scores[a.access_code].answeredSet.add(a.question_number);
     if (a.is_correct) scores[a.access_code].correctSet.add(a.question_number);
   });
-  
+
   let ranked = Object.entries(scores)
     .filter(([code, s]) => s.answeredSet.size > 0)
     .map(([code, s]) => ({
@@ -724,28 +798,29 @@ function calculateScores() {
       if (b.time) return 1;
       return 0;
     });
-  
+
   const finished = ranked.filter(r => r.time !== null && r.answered >= shuffledQuestions.length);
   if (finished.length > 0) {
     const fastest = finished.reduce((min, r) => r.time < min.time ? r : min, finished[0]);
     ranked.forEach(r => { r.isFastest = (r.name === fastest.name); });
   }
-  
+
   return ranked;
 }
 
 function renderLeaderboard() {
   const scores = calculateScores();
   const container = document.getElementById('leaderboard-container');
-  
+
   if (scores.length === 0) {
     container.innerHTML = '<p style="text-align:center; color:#aaa; padding:40px;">Пока никто не отвечал на вопросы</p>';
     return;
   }
-  
+
   const maxCorrect = scores[0]?.correct || 1;
   const medals = ['🥇', '🥈', '🥉'];
-  
+  const totalQ = QUESTIONS.length;
+
   container.innerHTML = scores.map((s, i) => {
     const cls = i === 0 ? 'top1' : i === 1 ? 'top2' : i === 2 ? 'top3' : '';
     const pct = (s.correct / maxCorrect) * 100;
@@ -755,7 +830,7 @@ function renderLeaderboard() {
       <div class="leader-rank">${medals[i] || `#${i+1}`}</div>
       <div style="flex:1;">
         <div class="leader-name">${s.name}${speedBadge}</div>
-        <div style="font-size:12px; color:#aaa; margin-top:4px;">Правильных: ${s.correct} / ${Math.max(s.answered, 20)}${timeText}</div>
+        <div style="font-size:12px; color:#aaa; margin-top:4px;">Правильных: ${s.correct} / ${Math.max(s.answered, totalQ)}${timeText}</div>
         <div class="leader-bar"><div class="leader-bar-fill" style="width:${pct}%"></div></div>
       </div>
       <div class="leader-score">${s.correct}</div>
@@ -767,7 +842,7 @@ function updateResponders() {
   const grid = document.getElementById('responders-grid');
   const countEl = document.getElementById('responders-count');
   if (!grid) return;
-  
+
   const answeredSets = {};
   const finished = {};
   allAnswers.forEach(a => {
@@ -779,21 +854,22 @@ function updateResponders() {
     if (!answeredSets[a.access_code]) answeredSets[a.access_code] = new Set();
     answeredSets[a.access_code].add(a.question_number);
   });
-  
+
   const students = Object.entries(ACCESS_CODES)
     .filter(([code]) => !VIP_CODES.includes(code))
     .map(([code, name]) => ({ code, name }));
-  
+
   const finishedCount = students.filter(s => finished[s.code]).length;
   countEl.textContent = `${finishedCount}/${students.length} завершили`;
-  
+
+  const totalQ = QUESTIONS.length;
   grid.innerHTML = students.map(s => {
     const count = answeredSets[s.code] ? answeredSets[s.code].size : 0;
     const isFinished = finished[s.code];
     return `<div class="responder ${isFinished ? 'answered' : ''}">
       <div class="responder-lamp"></div>
       <span>${s.name}</span>
-      <span class="responder-progress">${isFinished ? '✅' : count+'/20'}</span>
+      <span class="responder-progress">${isFinished ? '✅' : count+'/'+totalQ}</span>
     </div>`;
   }).join('');
 }
@@ -801,49 +877,73 @@ function updateResponders() {
 // ============================================
 // 🎮 АДМИН
 // ============================================
-async function refreshLeaderboard() {
+async function refreshLeaderboard(ev) {
   if (!supabaseClient) return showToast('❌ Нет соединения', 'error');
-  
-  const btn = event.target;
-  const originalText = btn.textContent;
-  btn.textContent = '⏳ Загрузка...';
-  btn.disabled = true;
-  
+
+  const btn = ev?.target || document.querySelector('[onclick*="refreshLeaderboard"]');
+  const originalText = btn ? btn.textContent : '';
+  if (btn) { btn.textContent = '⏳ Загрузка...'; btn.disabled = true; }
+
   try {
     const { data, error } = await supabaseClient
       .from('quiz_answers')
       .select('*')
       .order('answered_at', { ascending: false });
-    
+
     if (error) throw error;
-    
+
     allAnswers = data || [];
     renderLeaderboard();
     updateResponders();
-    
+
     showToast('✅ Обновлено! Записей: ' + allAnswers.length, 'success');
   } catch (e) {
     console.error('❌ Refresh error:', e);
     showToast('❌ Ошибка: ' + e.message, 'error');
   } finally {
-    btn.textContent = originalText;
-    btn.disabled = false;
+    if (btn) { btn.textContent = originalText; btn.disabled = false; }
   }
 }
 
 async function forceReset() {
-  if (!confirm('⚠️ СБРОСИТЬ ВСЕ ОТВЕТЫ?')) return;
+  if (!confirm('⚠️ СБРОСИТЬ ВСЕ ОТВЕТЫ? Это действие необратимо!')) return;
+  if (!supabaseClient) return showToast('❌ Нет соединения', 'error');
+
   try {
-    await supabaseClient.from('quiz_answers').delete().gt('id', 0);
+    const { error } = await supabaseClient.from('quiz_answers').delete().gt('id', 0);
+    if (error) throw error;
+
     allAnswers = [];
     myAnswers = {};
     currentQuestionIndex = 0;
     quizStartTime = null;
     quizFinished = false;
-    localStorage.removeItem('iq_last_question');
-    localStorage.removeItem('iq_finished');
-    shuffleQuestions();
-    generateOptionShuffles();
+
+    // 🔧 Чистим ВСЕ связанные ключи localStorage
+    const keysToRemove = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && (
+        key === 'iq_last_question' ||
+        key === 'iq_finished' ||
+        key === 'iq_finished_inserted' ||
+        key === 'iq_start_time' ||
+        key.startsWith('iq_shuffle_') ||
+        key.startsWith('iq_options_')
+      )) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach(k => localStorage.removeItem(k));
+
+    // Перегенерировать shuffle для текущего пользователя
+    if (myCode) {
+      shuffleQuestions();
+      generateOptionShuffles();
+      localStorage.setItem('iq_shuffle_' + myCode, JSON.stringify(shuffledQuestions));
+      localStorage.setItem('iq_options_' + myCode, JSON.stringify(optionShuffleMaps));
+    }
+
     updateProgress();
     renderLeaderboard();
     updateResponders();
@@ -888,7 +988,7 @@ function launchConfetti() {
 async function showScreen(id) {
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
   document.getElementById(id).classList.add('active');
-  
+
   if (id === 'screen-results') {
     await loadAllAnswers(true);
     renderLeaderboard();
