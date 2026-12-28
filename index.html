@@ -274,6 +274,8 @@ let supabaseClient = null;
 let allAnswers = [];
 let shuffledQuestions = [];
 let optionShuffleMaps = {};
+
+// 🆕 Защита от частых запросов
 let lastLoadTime = 0;
 const MIN_LOAD_INTERVAL = 3000;
 
@@ -308,7 +310,21 @@ function initSupabase() {
       isHost = false; isAdmin = false;
       loadMyAnswers().then(() => {
         showScreen('screen-quiz');
-        renderQuestion(currentQuestionIndex);
+        
+        // 🆕 Восстанавливаем позицию из localStorage
+        const savedFinished = localStorage.getItem('iq_finished');
+        const savedQuestion = parseInt(localStorage.getItem('iq_last_question') || '1');
+        
+        if (savedFinished === 'true') {
+          console.log('🔄 Restoring finished state');
+          showFinalScreen();
+        } else if (savedQuestion > 1 && savedQuestion <= shuffledQuestions.length) {
+          console.log('🔄 Restoring question:', savedQuestion);
+          currentQuestionIndex = savedQuestion - 1;
+          renderQuestion(currentQuestionIndex);
+        } else {
+          renderQuestion(0);
+        }
       });
     }
   } else {
@@ -347,7 +363,7 @@ function generateOptionShuffles() {
 
 async function loadMyAnswers() {
   if (!myCode || !supabaseClient) {
-    console.log('⚠️ loadMyAnswers skipped: myCode=', myCode, 'client=', !!supabaseClient);
+    console.log('⚠️ loadMyAnswers skipped');
     return;
   }
   console.log('📥 Loading answers for:', myCode);
@@ -371,7 +387,11 @@ async function loadAllAnswers(force = false) {
   lastLoadTime = now;
   
   try {
-    const { data, error } = await supabaseClient.from('quiz_answers').select('*');
+    const { data, error } = await supabaseClient
+      .from('quiz_answers')
+      .select('*')
+      .order('answered_at', { ascending: false });
+    
     if (error) {
       console.error('❌ loadAllAnswers error:', error);
       return;
@@ -400,7 +420,6 @@ async function submitCode() {
   if (!ACCESS_CODES[code]) return showToast('Неверный код!', 'error');
   
   const deviceId = getDeviceId();
-  console.log('📱 Device ID:', deviceId);
   
   const { data: existingAnswers, error: checkError } = await supabaseClient
     .from('quiz_answers')
@@ -413,8 +432,6 @@ async function submitCode() {
     showToast('⚠️ Ошибка проверки: ' + checkError.message, 'error');
     return;
   }
-  
-  console.log('📋 Existing answers:', existingAnswers);
   
   if (existingAnswers && existingAnswers.length > 0) {
     if (existingAnswers[0].device_id !== deviceId) {
@@ -442,13 +459,8 @@ async function submitCode() {
     showToast(`⚡ ${myName} готов к баттлу!`, 'success');
     await loadMyAnswers();
     showScreen('screen-quiz');
-    renderQuestion(currentQuestionIndex);
+    renderQuestion(0);
   }
-}
-
-// Авто-вход
-if (myCode && ACCESS_CODES[myCode]) {
-  console.log('🔄 Auto-login on page load');
 }
 
 // ============================================
@@ -458,6 +470,8 @@ function logout() {
   if (!confirm('Выйти из аккаунта? Прогресс будет сохранён в базе.')) return;
   localStorage.removeItem('iq_code');
   localStorage.removeItem('iq_name');
+  localStorage.removeItem('iq_last_question');
+  localStorage.removeItem('iq_finished');
   myCode = null;
   myName = null;
   myAnswers = {};
@@ -511,14 +525,11 @@ function renderQuestion(index) {
 
 function selectAnswer(qNum, answerIndex) {
   console.log(`🎯 selectAnswer: qNum=${qNum}, answerIndex=${answerIndex}`);
-  console.log('   myCode:', myCode, 'myName:', myName);
-  console.log('   myAnswers[qNum]:', myAnswers[qNum]);
   
   if (myAnswers[qNum] !== undefined) {
     console.log('⚠️ Already answered, skipping');
     return;
   }
-  
   if (!myCode || !myName) {
     console.error('❌ myCode or myName is missing!');
     showToast('❌ Ошибка: не авторизован', 'error');
@@ -526,8 +537,10 @@ function selectAnswer(qNum, answerIndex) {
   }
   
   myAnswers[qNum] = String(answerIndex);
-  
   if (!quizStartTime) quizStartTime = Date.now();
+  
+  // 🆕 Сохраняем прогресс
+  localStorage.setItem('iq_last_question', qNum);
   
   document.querySelectorAll('.option').forEach(btn => {
     btn.classList.add('disabled');
@@ -543,13 +556,12 @@ function selectAnswer(qNum, answerIndex) {
   
   const q = shuffledQuestions[qNum - 1];
   const isCorrect = answerIndex === q.correct;
-  const deviceId = getDeviceId();
   
   const record = {
     question_number: qNum,
     access_code: myCode,
     nickname: myName,
-    device_id: deviceId,
+    device_id: getDeviceId(),
     answer: String(answerIndex),
     is_correct: isCorrect,
     points: isCorrect ? 1 : 0
@@ -562,8 +574,7 @@ function selectAnswer(qNum, answerIndex) {
       console.error('❌ INSERT ERROR:', error);
       showToast('❌ Ошибка сохранения: ' + error.message, 'error');
     } else {
-      console.log('✅ Insert success:', data);
-      showToast('✅ Ответ сохранён!', 'success');
+      console.log('✅ Insert success');
     }
   }).catch(err => {
     console.error('❌ INSERT EXCEPTION:', err);
@@ -596,13 +607,17 @@ function goToFinalScreen() {
 
 function nextQuestion() {
   if (currentQuestionIndex < shuffledQuestions.length - 1) {
-    renderQuestion(currentQuestionIndex + 1);
+    currentQuestionIndex++;
+    localStorage.setItem('iq_last_question', currentQuestionIndex + 1);
+    renderQuestion(currentQuestionIndex);
   }
 }
 
 function prevQuestion() {
   if (currentQuestionIndex > 0) {
-    renderQuestion(currentQuestionIndex - 1);
+    currentQuestionIndex--;
+    localStorage.setItem('iq_last_question', currentQuestionIndex + 1);
+    renderQuestion(currentQuestionIndex);
   }
 }
 
@@ -641,6 +656,7 @@ function getRank(percent) {
 
 function showFinalScreen() {
   quizFinished = true;
+  localStorage.setItem('iq_finished', 'true');
   
   const correct = Object.entries(myAnswers).filter(([qNum, answer]) => {
     const q = shuffledQuestions[parseInt(qNum) - 1];
@@ -668,12 +684,9 @@ function showFinalScreen() {
       is_correct: false,
       points: elapsed
     }).then(({ data, error }) => {
-      if (error) {
-        console.error('❌ Finish time error:', error);
-      } else {
-        console.log('✅ Finish time saved:', data);
-      }
-    });
+      if (error) console.error('❌ Finish time error:', error);
+      else console.log('✅ Finish time saved');
+    }).catch(err => console.error('❌ Finish exception:', err));
   }
   
   document.getElementById('rank-title').textContent = rank.title;
@@ -822,7 +835,11 @@ async function refreshLeaderboard() {
   console.log('🔄 Manual refresh started');
   
   try {
-    const { data, error } = await supabaseClient.from('quiz_answers').select('*').order('answered_at', { ascending: false });
+    const { data, error } = await supabaseClient
+      .from('quiz_answers')
+      .select('*')
+      .order('answered_at', { ascending: false });
+    
     if (error) throw error;
     
     allAnswers = data || [];
@@ -849,6 +866,8 @@ async function forceReset() {
     currentQuestionIndex = 0;
     quizStartTime = null;
     quizFinished = false;
+    localStorage.removeItem('iq_last_question');
+    localStorage.removeItem('iq_finished');
     shuffleQuestions();
     generateOptionShuffles();
     updateProgress();
@@ -892,10 +911,14 @@ function launchConfetti() {
   }
 }
 
-function showScreen(id) {
+// 🆕 showScreen теперь async и загружает данные перед показом рейтинга
+async function showScreen(id) {
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
   document.getElementById(id).classList.add('active');
+  
   if (id === 'screen-results') {
+    // 🆕 Принудительно загружаем все ответы перед показом рейтинга
+    await loadAllAnswers(true);
     renderLeaderboard();
     updateResponders();
   }
