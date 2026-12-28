@@ -117,6 +117,26 @@
   .rank-card { background: linear-gradient(135deg, rgba(255,215,0,0.2), rgba(255,107,53,0.2)); border: 2px solid #ffd700; border-radius: 16px; padding: 24px; margin: 24px 0; }
   .rank-title { font-size: 28px; font-weight: 900; color: #ffd700; margin-bottom: 12px; }
   .rank-desc { font-size: 16px; color: white; line-height: 1.5; }
+
+  /* 🔧 Индикатор синхронизации */
+  .sync-box { background: rgba(0,0,0,0.4); border: 2px solid rgba(255,255,255,0.15); border-radius: 16px;
+    padding: 20px; margin: 16px 0; display: flex; align-items: center; gap: 14px; justify-content: center;
+    transition: all 0.3s; }
+  .sync-box.syncing { border-color: #ffa502; }
+  .sync-box.ok { border-color: #00ff88; background: rgba(0,255,136,0.08); }
+  .sync-box.fail { border-color: #ff006e; background: rgba(255,0,110,0.08); }
+  .sync-spinner { width: 24px; height: 24px; border: 3px solid rgba(255,255,255,0.2);
+    border-top-color: #ffa502; border-radius: 50%; animation: spin 0.8s linear infinite; flex-shrink: 0; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .sync-icon { font-size: 24px; flex-shrink: 0; }
+  .sync-text { font-size: 16px; font-weight: 700; text-align: left; }
+  .sync-text small { display: block; font-size: 13px; font-weight: 600; color: #aaa; margin-top: 4px; }
+  .sync-box.ok .sync-text { color: #00ff88; }
+  .sync-box.fail .sync-text { color: #ff4444; }
+  .sync-box.syncing .sync-text { color: #ffa502; }
+  .sync-retry-btn { margin-top: 12px; padding: 12px 24px; font-size: 15px; display: none; }
+  .sync-box.fail .sync-retry-btn { display: inline-block; }
+
   .final-buttons { display: flex; gap: 12px; margin-top: 20px; }
   .final-buttons .btn { flex: 1; }
 
@@ -185,8 +205,19 @@
           <div class="rank-title" id="rank-title">—</div>
           <div class="rank-desc" id="rank-desc">—</div>
         </div>
+
+        <!-- 🔧 Индикатор синхронизации -->
+        <div class="sync-box syncing" id="sync-box">
+          <div class="sync-spinner" id="sync-spinner"></div>
+          <div class="sync-text" id="sync-text">
+            Отправка ответов...
+            <small id="sync-subtext">Не закрывай страницу</small>
+          </div>
+        </div>
+        <button class="btn btn-warning sync-retry-btn" id="sync-retry-btn" onclick="retrySync()">🔁 Повторить отправку</button>
+
         <div class="final-buttons">
-          <button class="btn btn-red" onclick="logout()">🚪 ВЫЙТИ</button>
+          <button class="btn btn-red" id="final-logout-btn" onclick="logout()">🚪 ВЫЙТИ</button>
         </div>
       </div>
     </div>
@@ -593,7 +624,6 @@ async function loadMyAnswers() {
 
     myAnswers = {};
     (res.data || []).forEach(function(a) {
-      // 🔧 Не перезаписываем: берём самый ранний ответ на вопрос
       if (a.question_number > 0 && myAnswers[a.question_number] === undefined) {
         myAnswers[a.question_number] = a.answer;
       }
@@ -763,7 +793,12 @@ async function submitCode() {
 // 🚪 ВЫХОД
 // ============================================
 function logout() {
-  if (!confirm('Выйти из аккаунта? Прогресс будет сохранён в базе.')) return;
+  if (pendingAnswers.length > 0 && !confirm('⚠️ Есть неотправленные ответы. Всё равно выйти? (они останутся в очереди и дошлются при следующем входе)')) {
+    return;
+  }
+  if (pendingAnswers.length === 0 && !confirm('Выйти из аккаунта? Прогресс будет сохранён в базе.')) {
+    return;
+  }
 
   savePending();
   stopHostPolling();
@@ -887,7 +922,7 @@ function updateFinishButton() {
   }
 }
 
-async function goToFinalScreen() {
+function goToFinalScreen() {
   if (quizFinished) return;
 
   const total = shuffledQuestions.length || QUESTIONS.length;
@@ -898,28 +933,8 @@ async function goToFinalScreen() {
     return;
   }
 
-  showToast('⏳ Отправка ответов...', 'success');
-
-  // 🔧 Ждём очередь
-  await flushAnswers();
-  if (pendingAnswers.length > 0) await flushAnswers();
-
-  if (pendingAnswers.length > 0) {
-    const ok = confirm('⚠️ Не все ответы отправлены (плохая сеть). Завершить всё равно?');
-    if (!ok) return;
-  }
-
-  // 🔧 Синхронизация с БД перед подсчётом
-  await loadMyAnswers();
-  await flushAnswers();
-
-  const dbCount = Object.keys(myAnswers).length;
-  if (dbCount < total) {
-    const ok = confirm('⚠️ В БД только ' + dbCount + ' из ' + total + ' ответов. Завершить?');
-    if (!ok) return;
-  }
-
-  await showFinalScreen();
+  // 🔧 Сразу показываем финал — по данным из памяти
+  showFinalScreen();
 }
 
 function nextQuestion() {
@@ -960,14 +975,104 @@ function getRank(percent) {
   return { title: '👑 Повелитель пикселей и UX', desc: 'Абсолютный чемпион «Битвы интерфейсов»! Ни одного бага, идеальный адаптив и стопроцентное попадание во все вопросы.' };
 }
 
+// 🔧 Обновление индикатора синхронизации
+function setSyncState(state, subtext) {
+  const box = document.getElementById('sync-box');
+  const spinner = document.getElementById('sync-spinner');
+  const text = document.getElementById('sync-text');
+  const retryBtn = document.getElementById('sync-retry-btn');
+  const logoutBtn = document.getElementById('final-logout-btn');
+
+  if (!box || !text) return;
+
+  box.classList.remove('syncing', 'ok', 'fail');
+  box.classList.add(state);
+
+  if (state === 'syncing') {
+    if (spinner) spinner.style.display = 'block';
+    text.innerHTML = 'Отправка ответов...' + (subtext ? '<small>' + subtext + '</small>' : '');
+    if (logoutBtn) logoutBtn.disabled = true;
+    if (retryBtn) retryBtn.style.display = 'none';
+  } else if (state === 'ok') {
+    if (spinner) spinner.style.display = 'none';
+    text.innerHTML = '✅ Все ответы сохранены!' + (subtext ? '<small>' + subtext + '</small>' : '');
+    if (logoutBtn) logoutBtn.disabled = false;
+    if (retryBtn) retryBtn.style.display = 'none';
+  } else if (state === 'fail') {
+    if (spinner) spinner.style.display = 'none';
+    text.innerHTML = '⚠️ Не все ответы отправлены' + (subtext ? '<small>' + subtext + '</small>' : '');
+    if (logoutBtn) logoutBtn.disabled = false;
+    if (retryBtn) retryBtn.style.display = 'inline-block';
+  }
+}
+
+// 🔧 Фоновая синхронизация после показа финала
+async function syncAfterFinal() {
+  if (!supabaseClient || !myCode) {
+    setSyncState('ok', 'Локально всё сохранено');
+    return;
+  }
+
+  setSyncState('syncing', 'Не закрывай страницу');
+
+  // Отправляем очередь
+  if (pendingAnswers.length > 0) {
+    await flushAnswers();
+  }
+
+  // Если очередь всё ещё не пуста — пробуем ещё раз
+  if (pendingAnswers.length > 0) {
+    await flushAnswers();
+  }
+
+  if (pendingAnswers.length > 0) {
+    setSyncState('fail', 'Осталось ' + pendingAnswers.length + ' ответов. Нажми «Повторить»');
+    return;
+  }
+
+  // Отправляем finished (если ещё не)
+  if (localStorage.getItem('iq_finished_inserted') !== 'true' && quizStartTime) {
+    const elapsed = Math.floor((Date.now() - quizStartTime) / 1000);
+    try {
+      localStorage.setItem('iq_finished_inserted', 'true');
+      const res = await withTimeout(
+        supabaseClient.from('quiz_answers').insert({
+          question_number: 0,
+          access_code: myCode,
+          nickname: myName,
+          device_id: getDeviceId(),
+          answer: 'finished',
+          is_correct: false,
+          points: elapsed,
+          idempotency_key: myCode + ':0'
+        }),
+        ANSWER_BATCH_TIMEOUT_MS,
+        'Таймаут отправки результата'
+      );
+      if (res.error && !isDuplicateError(res.error)) {
+        throw res.error;
+      }
+    } catch (e) {
+      console.warn('⚠️ finished не отправлен:', e.message || e);
+      localStorage.removeItem('iq_finished_inserted');
+      setSyncState('fail', 'Результат не отправлен. Нажми «Повторить»');
+      return;
+    }
+  }
+
+  setSyncState('ok', 'Результат в базе');
+}
+
+// 🔧 Кнопка «Повторить отправку»
+async function retrySync() {
+  if (!supabaseClient || !myCode) return;
+  setSyncState('syncing', 'Повторная попытка...');
+  await syncAfterFinal();
+}
+
 async function showFinalScreen() {
   if (_finalScreenShown) return;
   _finalScreenShown = true;
-
-  // 🔧 Синхронизация с БД перед подсчётом
-  if (!quizFinished && supabaseClient && myCode) {
-    await loadMyAnswers();
-  }
 
   quizFinished = true;
   localStorage.setItem('iq_finished', 'true');
@@ -991,34 +1096,17 @@ async function showFinalScreen() {
     const seconds = elapsed % 60;
     const secStr = seconds < 10 ? '0' + seconds : String(seconds);
     document.getElementById('final-time').textContent = minutes + ':' + secStr;
-
-    if (localStorage.getItem('iq_finished_inserted') !== 'true' && supabaseClient) {
-      localStorage.setItem('iq_finished_inserted', 'true');
-      supabaseClient.from('quiz_answers').insert({
-        question_number: 0,
-        access_code: myCode,
-        nickname: myName,
-        device_id: getDeviceId(),
-        answer: 'finished',
-        is_correct: false,
-        points: elapsed,
-        idempotency_key: myCode + ':0'
-      }).then(function(res) {
-        if (res.error && !isDuplicateError(res.error)) {
-          console.error('❌ Finish insert error:', res.error);
-          localStorage.removeItem('iq_finished_inserted');
-        }
-      }).catch(function(err) {
-        console.error('❌ Finish exception:', err);
-        localStorage.removeItem('iq_finished_inserted');
-      });
-    }
   }
 
   document.getElementById('rank-title').textContent = rank.title;
   document.getElementById('rank-desc').textContent = rank.desc;
 
+  // 🔧 Показываем экран — индикатор в состоянии "синхронизация"
+  setSyncState('syncing', 'Не закрывай страницу');
   showScreen('screen-final');
+
+  // 🔧 Запускаем фоновую синхронизацию
+  syncAfterFinal();
 }
 
 // ============================================
