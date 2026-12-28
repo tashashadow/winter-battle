@@ -282,8 +282,11 @@ let optionShuffleMaps = {};
 let lastLoadTime = 0;
 let lastLoadFailed = false;
 let _finalScreenShown = false;
+let _hostPollTimer = null;
 const MIN_LOAD_INTERVAL = 500;
-const REQUEST_TIMEOUT_MS = 8000;
+const REQUEST_TIMEOUT_MS = 20000;
+const ANSWER_SAVE_TIMEOUT_MS = 20000;
+const ANSWER_CHECK_TIMEOUT_MS = 10000;
 
 // ============================================
 // 🔷 УТИЛИТЫ
@@ -305,9 +308,10 @@ function safeParseJSON(str, fallback) {
 }
 
 function withTimeout(promise, ms, errMsg) {
+  let timer;
   return Promise.race([
-    promise,
-    new Promise((_, rej) => setTimeout(() => rej(new Error(errMsg || 'Таймаут запроса')), ms))
+    promise.finally(() => clearTimeout(timer)),
+    new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(errMsg || 'Таймаут запроса')), ms); })
   ]);
 }
 
@@ -408,16 +412,9 @@ function initSupabase() {
     }
   }
 
-  // Realtime — только если браузер поддерживает и не инкогнито
-  try {
-    supabaseClient.channel('answers')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'quiz_answers' }, () => {
-        loadAllAnswers();
-      })
-      .subscribe();
-  } catch (e) {
-    console.warn('⚠️ Realtime не подключился:', e);
-  }
+  // ⚠️ Realtime отключён — Cloudflare режет WebSocket (__cf_bm).
+  // Рейтинг обновляется кнопкой и polling'ом для ведущего.
+  console.log('ℹ️ Realtime отключён (обновление рейтинга — кнопкой/поллингом)');
 }
 
 // ============================================
@@ -460,7 +457,7 @@ async function loadAllAnswers(force = false) {
         .order('answered_at', { ascending: false })
         .limit(5000),
       REQUEST_TIMEOUT_MS,
-      'Таймаут загрузки рейтинга (нет ответа от Supabase)'
+      'Таймаут загрузки рейтинга'
     );
 
     if (res.error) {
@@ -482,7 +479,7 @@ async function loadAllAnswers(force = false) {
   } catch (e) {
     console.error('❌ loadAllAnswers exception:', e);
     lastLoadFailed = true;
-    showToast('❌ ' + (e.message || 'Ошибка сети'), 'error');
+    showToast('⏳ Долго грузится рейтинг. Попробуй «Обновить».', 'error');
     return false;
   }
 }
@@ -500,11 +497,11 @@ async function submitCode() {
 
   const deviceId = getDeviceId();
 
-  // Мягкая проверка: только предупреждаем, не блокируем
+  // Мягкая проверка устройства
   try {
     const checkRes = await withTimeout(
       supabaseClient.from('quiz_answers').select('device_id').eq('access_code', code).limit(1),
-      5000,
+      10000,
       'Таймаут проверки кода'
     );
     if (!checkRes.error && checkRes.data && checkRes.data.length > 0) {
@@ -537,10 +534,9 @@ async function submitCode() {
   isHost = false; isAdmin = false;
   showToast(`⚡ ${myName} готов к баттлу!`, 'success');
 
-  // 🔧 Загружаем ответы и восстанавливаем состояние
   await loadMyAnswers();
 
-  // 🔧 Если баттл уже завершён — показываем финал, а не вопросы
+  // Если баттл уже завершён — показываем финал
   if (localStorage.getItem('iq_finished') === 'true') {
     console.log('🔄 submitCode: уже завершено, показываем финал');
     showFinalScreen();
@@ -562,6 +558,8 @@ async function submitCode() {
 // ============================================
 function logout() {
   if (!confirm('Выйти из аккаунта? Прогресс будет сохранён в базе.')) return;
+  stopHostPolling();
+
   const keysToRemove = ['iq_code', 'iq_name', 'iq_last_question', 'iq_finished',
     'iq_finished_inserted', 'iq_start_time'];
   if (myCode) {
@@ -624,6 +622,25 @@ function renderQuestion(index) {
   showFinishButtonIfNeeded();
 }
 
+function blockOptions(answerIndex) {
+  document.querySelectorAll('.option').forEach(btn => {
+    btn.classList.add('disabled');
+    btn.setAttribute('disabled', 'disabled');
+    if (btn.dataset.orig === String(answerIndex)) btn.classList.add('selected');
+  });
+  const lockedMsg = document.getElementById('answer-locked');
+  if (lockedMsg) lockedMsg.style.display = 'block';
+}
+
+function unblockOptions() {
+  document.querySelectorAll('.option').forEach(btn => {
+    btn.classList.remove('disabled', 'selected');
+    btn.removeAttribute('disabled');
+  });
+  const lockedMsg = document.getElementById('answer-locked');
+  if (lockedMsg) lockedMsg.style.display = 'none';
+}
+
 async function selectAnswer(qNum, answerIndex) {
   if (myAnswers[qNum] !== undefined) return;
   if (!myCode || !myName) return showToast('❌ Ошибка: не авторизован', 'error');
@@ -633,10 +650,12 @@ async function selectAnswer(qNum, answerIndex) {
   if (!q) return;
   const isCorrect = answerIndex === q.correct;
 
-  // 🔧 Сначала сохраняем в БД, потом блокируем UI
   const prevAnswers = { ...myAnswers };
   myAnswers[qNum] = String(answerIndex);
   updateProgress();
+  blockOptions(answerIndex);
+
+  const idemKey = `${myCode}:${qNum}`;
 
   try {
     const res = await withTimeout(
@@ -647,42 +666,55 @@ async function selectAnswer(qNum, answerIndex) {
         device_id: getDeviceId(),
         answer: String(answerIndex),
         is_correct: isCorrect,
-        points: isCorrect ? 1 : 0
+        points: isCorrect ? 1 : 0,
+        idempotency_key: idemKey
       }),
-      REQUEST_TIMEOUT_MS,
+      ANSWER_SAVE_TIMEOUT_MS,
       'Таймаут сохранения ответа'
     );
 
-    if (res.error) {
-      myAnswers = prevAnswers;
-      updateProgress();
-      console.error('❌ INSERT ERROR:', res.error);
-      showToast('❌ Ошибка сохранения: ' + (res.error.message || ''), 'error');
-      return;
+    // 23505 = дубликат idempotency_key → ответ уже сохранён ранее. Это OK.
+    if (res.error && res.error.code !== '23505') {
+      throw res.error;
     }
   } catch (e) {
-    myAnswers = prevAnswers;
-    updateProgress();
-    console.error('❌ INSERT EXCEPTION:', e);
-    showToast('❌ ' + (e.message || 'Ошибка сети'), 'error');
-    return;
+    console.warn('⚠️ Insert не подтверждён, проверяем БД:', e.message);
+
+    try {
+      const check = await withTimeout(
+        supabaseClient
+          .from('quiz_answers')
+          .select('question_number')
+          .eq('access_code', myCode)
+          .eq('question_number', qNum)
+          .limit(1),
+        ANSWER_CHECK_TIMEOUT_MS,
+        'Таймаут проверки'
+      );
+
+      if (check.data && check.data.length > 0) {
+        console.log('✅ Ответ нашёлся в БД после таймаута');
+      } else {
+        myAnswers = prevAnswers;
+        updateProgress();
+        unblockOptions();
+        showToast('❌ Не удалось сохранить. Попробуй ещё раз.', 'error');
+        return;
+      }
+    } catch (checkErr) {
+      myAnswers = prevAnswers;
+      updateProgress();
+      unblockOptions();
+      showToast('❌ Сеть недоступна. Попробуй ещё раз.', 'error');
+      return;
+    }
   }
 
-  // ✅ Успех — блокируем UI
   if (!quizStartTime) {
     quizStartTime = Date.now();
     localStorage.setItem('iq_start_time', quizStartTime);
   }
   localStorage.setItem('iq_last_question', qNum);
-
-  document.querySelectorAll('.option').forEach(btn => {
-    btn.classList.add('disabled');
-    btn.setAttribute('disabled', 'disabled');
-    if (btn.dataset.orig === String(answerIndex)) btn.classList.add('selected');
-  });
-  const lockedMsg = document.getElementById('answer-locked');
-  if (lockedMsg) lockedMsg.style.display = 'block';
-
   showFinishButtonIfNeeded();
 }
 
@@ -772,9 +804,10 @@ function showFinalScreen() {
         device_id: getDeviceId(),
         answer: 'finished',
         is_correct: false,
-        points: elapsed
+        points: elapsed,
+        idempotency_key: `${myCode}:0`
       }).then(({ error }) => {
-        if (error) {
+        if (error && error.code !== '23505') {
           console.error('❌ Finish insert error:', error);
           localStorage.removeItem('iq_finished_inserted');
         }
@@ -810,12 +843,10 @@ function showAnswers() {
 // 🏆 РЕЙТИНГ
 // ============================================
 function calculateScores() {
-  // 🔧 Дедупликация: (code, question_number) → берём самую раннюю запись
-  // (allAnswers отсортирован desc по answered_at, поэтому переворачиваем)
   const asc = [...allAnswers].reverse();
 
-  const perStudent = {}; // code → { name, correct:Set, answered:Set }
-  const times = {};      // code → min time
+  const perStudent = {};
+  const times = {};
 
   asc.forEach(a => {
     if (VIP_CODES.includes(a.access_code)) return;
@@ -838,13 +869,11 @@ function calculateScores() {
     }
     const st = perStudent[a.access_code];
     st.answeredSet.add(a.question_number);
-    // Первая (самая ранняя) запись по вопросу — приоритет
     if (!st.isCorrectByQ.has(a.question_number)) {
       st.isCorrectByQ.set(a.question_number, !!a.is_correct);
     }
   });
 
-  // Считаем correct по карте
   Object.values(perStudent).forEach(st => {
     st.isCorrectByQ.forEach((v, q) => { if (v) st.correctSet.add(q); });
   });
@@ -948,6 +977,25 @@ function updateResponders() {
 // ============================================
 // 🎮 АДМИН
 // ============================================
+function startHostPolling() {
+  stopHostPolling();
+  if (!isHost) return;
+  _hostPollTimer = setInterval(() => {
+    if (document.getElementById('screen-results').classList.contains('active')) {
+      loadAllAnswers(true).then(ok => {
+        if (ok) {
+          renderLeaderboard();
+          updateResponders();
+        }
+      });
+    }
+  }, 5000);
+}
+
+function stopHostPolling() {
+  if (_hostPollTimer) { clearInterval(_hostPollTimer); _hostPollTimer = null; }
+}
+
 async function refreshLeaderboard(ev) {
   if (!supabaseClient) return showToast('❌ Нет соединения', 'error');
   const btn = ev?.target || document.querySelector('[onclick*="refreshLeaderboard"]');
@@ -1049,8 +1097,11 @@ async function showScreen(id) {
     renderLeaderboard();
     updateResponders();
     if (!ok) {
-      showToast('⚠️ Рейтинг не загрузился. Проверь RLS/SELECT', 'error');
+      showToast('⏳ Рейтинг не загрузился. Проверь RLS/SELECT', 'error');
     }
+    if (isHost) startHostPolling(); else stopHostPolling();
+  } else {
+    stopHostPolling();
   }
 }
 
@@ -1065,7 +1116,6 @@ function showToast(msg, type = '') {
 // 🚀 СТАРТ
 // ============================================
 createSnowflakes();
-// Ждём, пока supabase-js точно загрузится
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', initSupabase);
 } else {
