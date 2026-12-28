@@ -284,11 +284,17 @@ let _finalScreenShown = false;
 let _hostPollTimer = null;
 let _loadAllInFlight = null;
 
+// 🔧 Очередь отправки ответов
+let pendingAnswers = [];
+let _flushTimer = null;
+let _flushInFlight = null;
+
 const MIN_LOAD_INTERVAL = 500;
 const REQUEST_TIMEOUT_MS = 30000;
-const ANSWER_SAVE_TIMEOUT_MS = 20000;
+const ANSWER_BATCH_TIMEOUT_MS = 30000;
 const ANSWER_CHECK_TIMEOUT_MS = 10000;
-const HOST_POLL_INTERVAL_MS = 10000;
+const HOST_POLL_INTERVAL_MS = 30000;  // было 10 сек → 30 сек
+const FLUSH_DELAY_MS = 2000;          // батч раз в 2 сек
 
 // ============================================
 // 🔷 УТИЛИТЫ
@@ -320,6 +326,27 @@ function loadCache(key) {
     const v = JSON.parse(raw);
     return Array.isArray(v) ? v : null;
   } catch (e) { return null; }
+}
+
+// 🔧 Очередь: сохранение/загрузка из localStorage
+function savePending() {
+  if (!myCode) return;
+  try {
+    if (pendingAnswers.length === 0) {
+      localStorage.removeItem('iq_pending_' + myCode);
+    } else {
+      localStorage.setItem('iq_pending_' + myCode, JSON.stringify(pendingAnswers));
+    }
+  } catch (e) {}
+}
+
+function loadPending() {
+  if (!myCode) { pendingAnswers = []; return; }
+  try {
+    const raw = localStorage.getItem('iq_pending_' + myCode);
+    pendingAnswers = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(pendingAnswers)) pendingAnswers = [];
+  } catch (e) { pendingAnswers = []; }
 }
 
 // 🔧 Без .finally — совместимо со старыми WebView/Safari
@@ -433,6 +460,9 @@ function initSupabase() {
       const savedStart = localStorage.getItem('iq_start_time');
       if (savedStart) quizStartTime = parseInt(savedStart, 10);
 
+      // 🔧 Загружаем очередь из localStorage
+      loadPending();
+
       loadMyAnswers().then(function() {
         const savedFinished = localStorage.getItem('iq_finished');
         if (savedFinished === 'true') {
@@ -448,6 +478,11 @@ function initSupabase() {
         }
         showScreen('screen-quiz');
         renderQuestion(currentQuestionIndex);
+
+        // 🔧 Если есть неотправленные ответы — отправим
+        if (pendingAnswers.length > 0) {
+          flushAnswers();
+        }
       });
     }
   }
@@ -456,13 +491,91 @@ function initSupabase() {
 }
 
 // ============================================
+// 🔷 ОЧЕРЕДЬ ОТВЕТОВ + БАТЧ-ОТПРАВКА
+// ============================================
+function enqueueAnswer(qNum, answerIndex, isCorrect) {
+  pendingAnswers.push({
+    question_number: qNum,
+    access_code: myCode,
+    nickname: myName,
+    device_id: getDeviceId(),
+    answer: String(answerIndex),
+    is_correct: isCorrect,
+    points: isCorrect ? 1 : 0,
+    idempotency_key: myCode + ':' + qNum
+  });
+  savePending();
+  scheduleFlush();
+}
+
+function scheduleFlush() {
+  if (_flushTimer) return;
+  _flushTimer = setTimeout(function() {
+    _flushTimer = null;
+    flushAnswers();
+  }, FLUSH_DELAY_MS);
+}
+
+async function flushAnswers() {
+  if (pendingAnswers.length === 0) return true;
+  if (!supabaseClient) return false;
+  if (_flushInFlight) return _flushInFlight;
+
+  _flushInFlight = (async function() {
+    // Забираем всю очередь
+    const batch = pendingAnswers.slice();
+    pendingAnswers = [];
+
+    try {
+      const res = await withTimeout(
+        supabaseClient.from('quiz_answers').insert(batch),
+        ANSWER_BATCH_TIMEOUT_MS,
+        'Таймаут отправки ответов'
+      );
+
+      if (res.error && res.error.code !== '23505') {
+        // Ошибка (не дубль) — возвращаем в очередь
+        pendingAnswers = batch.concat(pendingAnswers);
+        savePending();
+        console.warn('⚠️ Batch не прошёл, вернул в очередь:', res.error);
+        scheduleFlush();  // попробуем позже
+        return false;
+      }
+
+      console.log('✅ Batch отправлен:', batch.length);
+      return true;
+    } catch (e) {
+      // Таймаут / сеть — возвращаем в очередь
+      pendingAnswers = batch.concat(pendingAnswers);
+      savePending();
+      console.warn('⚠️ Batch таймаут, вернул в очередь:', e.message);
+      scheduleFlush();  // попробуем позже
+      return false;
+    } finally {
+      _flushInFlight = null;
+    }
+  })();
+
+  return _flushInFlight;
+}
+
+// При закрытии страницы — сохранить очередь (уже сохранена, но на всякий случай)
+window.addEventListener('beforeunload', function() {
+  if (pendingAnswers.length > 0) {
+    savePending();
+  }
+});
+
+// ============================================
 // 🔷 ЗАГРУЗКА ОТВЕТОВ
 // ============================================
 async function loadMyAnswers() {
   if (!myCode || !supabaseClient) return false;
   try {
     const res = await withTimeout(
-      supabaseClient.from('quiz_answers').select('*').eq('access_code', myCode),
+      supabaseClient.from('quiz_answers')
+        .select('question_number, answer')
+        .eq('access_code', myCode),
       REQUEST_TIMEOUT_MS,
       'Таймаут загрузки твоих ответов'
     );
@@ -604,6 +717,13 @@ async function submitCode() {
   isHost = false; isAdmin = false;
   showToast('⚡ ' + myName + ' готов к баттлу!', 'success');
 
+  // 🔧 Сначала загружаем и отправляем очередь из localStorage
+  loadPending();
+  if (pendingAnswers.length > 0) {
+    console.log('📦 Есть неотправленные ответы:', pendingAnswers.length);
+    flushAnswers();
+  }
+
   await loadMyAnswers();
 
   if (localStorage.getItem('iq_finished') === 'true') {
@@ -627,12 +747,17 @@ async function submitCode() {
 // ============================================
 function logout() {
   if (!confirm('Выйти из аккаунта? Прогресс будет сохранён в базе.')) return;
+
+  // 🔧 Сохраняем очередь перед выходом
+  savePending();
+
   stopHostPolling();
 
   const keysToRemove = ['iq_code', 'iq_name', 'iq_last_question', 'iq_finished',
     'iq_finished_inserted', 'iq_start_time'];
   if (myCode) {
     keysToRemove.push('iq_shuffle_' + myCode, 'iq_options_' + myCode);
+    // НЕ удаляем iq_pending_ — он нужен при следующем входе
   }
   keysToRemove.forEach(function(k) { localStorage.removeItem(k); });
 
@@ -645,6 +770,7 @@ function logout() {
   isHost = false;
   isAdmin = false;
   _finalScreenShown = false;
+  pendingAnswers = [];
   document.getElementById('admin-panel').style.display = 'none';
   showScreen('screen-login');
   const inp = document.getElementById('access-code-input');
@@ -710,88 +836,33 @@ function unblockOptions() {
   if (lockedMsg) lockedMsg.style.display = 'none';
 }
 
-async function selectAnswer(qNum, answerIndex) {
+// 🔧 selectAnswer — БЕЗ await! Мгновенный UI + очередь
+function selectAnswer(qNum, answerIndex) {
   if (myAnswers[qNum] !== undefined) return;
   if (!myCode || !myName) return showToast('❌ Ошибка: не авторизован', 'error');
-  if (!supabaseClient) return showToast('⏳ Соединение не готово', 'error');
 
   const q = shuffledQuestions[qNum - 1];
   if (!q) return;
   const isCorrect = answerIndex === q.correct;
 
-  const prevAnswers = {};
-  Object.keys(myAnswers).forEach(function(k) { prevAnswers[k] = myAnswers[k]; });
-
+  // 1. Мгновенно сохраняем локально
   myAnswers[qNum] = String(answerIndex);
   updateProgress();
   blockOptions(answerIndex);
-  updateFinishButton(); // 🔧 сразу после ответа
+  updateFinishButton();
 
-  const idemKey = myCode + ':' + qNum;
+  // 2. В очередь (не ждём сеть)
+  enqueueAnswer(qNum, answerIndex, isCorrect);
 
-  try {
-    const res = await withTimeout(
-      supabaseClient.from('quiz_answers').insert({
-        question_number: qNum,
-        access_code: myCode,
-        nickname: myName,
-        device_id: getDeviceId(),
-        answer: String(answerIndex),
-        is_correct: isCorrect,
-        points: isCorrect ? 1 : 0,
-        idempotency_key: idemKey
-      }),
-      ANSWER_SAVE_TIMEOUT_MS,
-      'Таймаут сохранения ответа'
-    );
-
-    if (res.error && res.error.code !== '23505') {
-      throw res.error;
-    }
-  } catch (e) {
-    console.warn('⚠️ Insert не подтверждён, проверяем БД:', e.message);
-
-    try {
-      const check = await withTimeout(
-        supabaseClient
-          .from('quiz_answers')
-          .select('question_number')
-          .eq('access_code', myCode)
-          .eq('question_number', qNum)
-          .limit(1),
-        ANSWER_CHECK_TIMEOUT_MS,
-        'Таймаут проверки'
-      );
-
-      if (check.data && check.data.length > 0) {
-        console.log('✅ Ответ нашёлся в БД после таймаута');
-      } else {
-        myAnswers = prevAnswers;
-        updateProgress();
-        unblockOptions();
-        updateFinishButton();
-        showToast('❌ Не удалось сохранить. Попробуй ещё раз.', 'error');
-        return;
-      }
-    } catch (checkErr) {
-      myAnswers = prevAnswers;
-      updateProgress();
-      unblockOptions();
-      updateFinishButton();
-      showToast('❌ Сеть недоступна. Попробуй ещё раз.', 'error');
-      return;
-    }
-  }
-
+  // 3. Таймер стартует
   if (!quizStartTime) {
     quizStartTime = Date.now();
     localStorage.setItem('iq_start_time', quizStartTime);
   }
   localStorage.setItem('iq_last_question', qNum);
-  updateFinishButton();
 }
 
-// 🔧 Показываем кнопку «Закончить», когда отвечены ВСЕ вопросы (или когда отвечен последний)
+// 🔧 Показываем кнопку «Закончить», когда отвечены ВСЕ вопросы
 function updateFinishButton() {
   const finishContainer = document.getElementById('finish-button-container');
   if (!finishContainer) return;
@@ -802,9 +873,6 @@ function updateFinishButton() {
   const isLastAnswered = myAnswers[currentQuestionIndex + 1] !== undefined;
   const allAnswered = answeredCount >= total;
 
-  // Показываем кнопку, если:
-  // 1) все вопросы отвечены (независимо от того, где сейчас)
-  // 2) ИЛИ мы на последнем вопросе и он отвечен
   if (!quizFinished && (allAnswered || (isLastQuestion && isLastAnswered))) {
     finishContainer.classList.add('visible');
   } else {
@@ -812,8 +880,25 @@ function updateFinishButton() {
   }
 }
 
-function goToFinalScreen() {
+// 🔧 При «Закончить» — дожидаемся отправки очереди
+async function goToFinalScreen() {
   if (quizFinished) return;
+
+  showToast('⏳ Отправка ответов...', 'success');
+
+  // Дожидаемся отправки очереди
+  await flushAnswers();
+
+  // Если что-то осталось — пробуем ещё раз
+  if (pendingAnswers.length > 0) {
+    await flushAnswers();
+  }
+
+  if (pendingAnswers.length > 0) {
+    const ok = confirm('⚠️ Не все ответы отправлены (плохая сеть). Завершить всё равно?');
+    if (!ok) return;
+  }
+
   showFinalScreen();
 }
 
@@ -883,6 +968,7 @@ function showFinalScreen() {
 
     if (localStorage.getItem('iq_finished_inserted') !== 'true' && supabaseClient) {
       localStorage.setItem('iq_finished_inserted', 'true');
+      // 🔧 Отправляем finished отдельно (не в очередь, чтобы не блокировать)
       supabaseClient.from('quiz_answers').insert({
         question_number: 0,
         access_code: myCode,
@@ -1142,7 +1228,8 @@ async function forceReset() {
       const key = localStorage.key(i);
       if (key && (key === 'iq_last_question' || key === 'iq_finished' ||
           key === 'iq_finished_inserted' || key === 'iq_start_time' ||
-          key.indexOf('iq_shuffle_') === 0 || key.indexOf('iq_options_') === 0)) {
+          key.indexOf('iq_shuffle_') === 0 || key.indexOf('iq_options_') === 0 ||
+          key.indexOf('iq_pending_') === 0)) {
         keysToRemove.push(key);
       }
     }
