@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>⚡ Кибер-дизайн: Зимний баттл 2026</title>
+<title>Кибер-дизайн: Зимний баттл 2026</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
@@ -153,7 +153,6 @@
         <input type="text" id="access-code-input" placeholder="Введите код, выданный преподом" maxlength="20">
       </div>
       <button class="btn" onclick="submitCode()">⚡ ВОЙТИ</button>
-      <button class="btn btn-secondary" onclick="showScreen('screen-results')" style="margin-top:12px;">👁 Только рейтинг</button>
     </div>
   </div>
 
@@ -187,7 +186,6 @@
           <div class="rank-desc" id="rank-desc">—</div>
         </div>
         <div class="final-buttons">
-          <button class="btn btn-blue" onclick="showScreen('screen-results')">🏆 РЕЙТИНГ</button>
           <button class="btn btn-red" onclick="logout()">🚪 ВЫЙТИ</button>
         </div>
       </div>
@@ -484,7 +482,6 @@ async function loadMyAnswers() {
 async function loadAllAnswers(force) {
   if (!supabaseClient) { lastLoadFailed = true; return false; }
 
-  // 🔧 Защита от параллельных запросов: если уже идёт — ждём его
   if (_loadAllInFlight) {
     return _loadAllInFlight;
   }
@@ -571,7 +568,6 @@ async function submitCode() {
 
   const deviceId = getDeviceId();
 
-  // Мягкая проверка устройства
   try {
     const checkRes = await withTimeout(
       supabaseClient.from('quiz_answers').select('device_id').eq('access_code', code).limit(1),
@@ -692,7 +688,7 @@ function renderQuestion(index) {
 
   container.innerHTML = html;
   updateProgress();
-  showFinishButtonIfNeeded();
+  updateFinishButton();
 }
 
 function blockOptions(answerIndex) {
@@ -729,6 +725,7 @@ async function selectAnswer(qNum, answerIndex) {
   myAnswers[qNum] = String(answerIndex);
   updateProgress();
   blockOptions(answerIndex);
+  updateFinishButton(); // 🔧 сразу после ответа
 
   const idemKey = myCode + ':' + qNum;
 
@@ -772,6 +769,7 @@ async function selectAnswer(qNum, answerIndex) {
         myAnswers = prevAnswers;
         updateProgress();
         unblockOptions();
+        updateFinishButton();
         showToast('❌ Не удалось сохранить. Попробуй ещё раз.', 'error');
         return;
       }
@@ -779,6 +777,7 @@ async function selectAnswer(qNum, answerIndex) {
       myAnswers = prevAnswers;
       updateProgress();
       unblockOptions();
+      updateFinishButton();
       showToast('❌ Сеть недоступна. Попробуй ещё раз.', 'error');
       return;
     }
@@ -789,14 +788,24 @@ async function selectAnswer(qNum, answerIndex) {
     localStorage.setItem('iq_start_time', quizStartTime);
   }
   localStorage.setItem('iq_last_question', qNum);
-  showFinishButtonIfNeeded();
+  updateFinishButton();
 }
 
-function showFinishButtonIfNeeded() {
+// 🔧 Показываем кнопку «Закончить», когда отвечены ВСЕ вопросы (или когда отвечен последний)
+function updateFinishButton() {
   const finishContainer = document.getElementById('finish-button-container');
-  const isLastQuestion = (currentQuestionIndex === shuffledQuestions.length - 1);
-  const isAnswered = myAnswers[currentQuestionIndex + 1] !== undefined;
-  if (isLastQuestion && isAnswered && !quizFinished) {
+  if (!finishContainer) return;
+
+  const total = shuffledQuestions.length || QUESTIONS.length;
+  const answeredCount = Object.keys(myAnswers).length;
+  const isLastQuestion = (currentQuestionIndex === total - 1);
+  const isLastAnswered = myAnswers[currentQuestionIndex + 1] !== undefined;
+  const allAnswered = answeredCount >= total;
+
+  // Показываем кнопку, если:
+  // 1) все вопросы отвечены (независимо от того, где сейчас)
+  // 2) ИЛИ мы на последнем вопросе и он отвечен
+  if (!quizFinished && (allAnswered || (isLastQuestion && isLastAnswered))) {
     finishContainer.classList.add('visible');
   } else {
     finishContainer.classList.remove('visible');
@@ -902,9 +911,10 @@ function showFinalScreen() {
 }
 
 // ============================================
-// 📝 ОТВЕТЫ
+// 📝 ОТВЕТЫ (только для препода)
 // ============================================
 function showAnswers() {
+  if (!isHost) return;
   const container = document.getElementById('answers-container');
   container.innerHTML = QUESTIONS.map(function(q, i) {
     const correctAnswer = q.options[q.correct];
@@ -917,7 +927,7 @@ function showAnswers() {
 }
 
 // ============================================
-// 🏆 РЕЙТИНГ
+// 🏆 РЕЙТИНГ (только для препода)
 // ============================================
 function calculateScores() {
   const asc = allAnswers.slice().reverse();
@@ -1070,7 +1080,6 @@ function startHostPolling() {
   if (!isHost) return;
   _hostPollTimer = setInterval(function() {
     if (document.getElementById('screen-results').classList.contains('active')) {
-      // 🔧 Не запускаем, если предыдущий ещё висит
       if (_loadAllInFlight) return;
       loadAllAnswers(true).then(function(ok) {
         if (ok) {
@@ -1087,6 +1096,7 @@ function stopHostPolling() {
 }
 
 async function refreshLeaderboard(ev) {
+  if (!isHost) return;
   if (!supabaseClient) return showToast('❌ Нет соединения', 'error');
 
   const btn = (ev && ev.target) || document.querySelector('[onclick*="refreshLeaderboard"]');
@@ -1111,6 +1121,7 @@ async function refreshLeaderboard(ev) {
 }
 
 async function forceReset() {
+  if (!isHost) return;
   if (!confirm('⚠️ СБРОСИТЬ ВСЕ ОТВЕТЫ? Это действие необратимо!')) return;
   if (!supabaseClient) return showToast('❌ Нет соединения', 'error');
   try {
@@ -1173,6 +1184,7 @@ function createSnowflakes() {
 }
 
 function launchConfetti() {
+  if (!isHost) return;
   const colors = ['#ffd700', '#ff006e', '#00ffff', '#00ff88', '#ff6b35', '#ff4444'];
   for (let i = 0; i < 200; i++) {
     const c = document.createElement('div');
@@ -1188,6 +1200,12 @@ function launchConfetti() {
 }
 
 async function showScreen(id) {
+  // 🔒 Рейтинг и ответы — только для препода
+  if ((id === 'screen-results' || id === 'screen-answers') && !isHost) {
+    console.warn('⛔ Доступ к рейтингу только для препода');
+    return;
+  }
+
   document.querySelectorAll('.screen').forEach(function(s) { s.classList.remove('active'); });
   document.getElementById(id).classList.add('active');
 
