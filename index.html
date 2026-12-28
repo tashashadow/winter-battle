@@ -291,7 +291,6 @@ let _flushInFlight = null;
 const MIN_LOAD_INTERVAL = 500;
 const REQUEST_TIMEOUT_MS = 30000;
 const ANSWER_BATCH_TIMEOUT_MS = 30000;
-const ANSWER_CHECK_TIMEOUT_MS = 10000;
 const HOST_POLL_INTERVAL_MS = 30000;
 const FLUSH_DELAY_MS = 2000;
 
@@ -471,7 +470,6 @@ function initSupabase() {
         const total = shuffledQuestions.length || QUESTIONS.length;
         const answeredCount = Object.keys(myAnswers).length;
 
-        // 🔧 Если все ответы уже есть — сразу финал
         if (answeredCount >= total) {
           console.log('🔄 Все ответы есть, показываем финал');
           showFinalScreen();
@@ -585,15 +583,20 @@ async function loadMyAnswers() {
   try {
     const res = await withTimeout(
       supabaseClient.from('quiz_answers')
-        .select('question_number, answer')
-        .eq('access_code', myCode),
+        .select('question_number, answer, is_correct, points, answered_at')
+        .eq('access_code', myCode)
+        .order('answered_at', { ascending: true }),
       REQUEST_TIMEOUT_MS,
       'Таймаут загрузки твоих ответов'
     );
     if (res.error) { console.error('❌ loadMyAnswers error:', res.error); return false; }
+
     myAnswers = {};
     (res.data || []).forEach(function(a) {
-      if (a.question_number > 0) myAnswers[a.question_number] = a.answer;
+      // 🔧 Не перезаписываем: берём самый ранний ответ на вопрос
+      if (a.question_number > 0 && myAnswers[a.question_number] === undefined) {
+        myAnswers[a.question_number] = a.answer;
+      }
     });
     updateProgress();
     return true;
@@ -870,7 +873,6 @@ function selectAnswer(qNum, answerIndex) {
   localStorage.setItem('iq_last_question', qNum);
 }
 
-// 🔧 Только когда ВСЕ вопросы отвечены
 function updateFinishButton() {
   const finishContainer = document.getElementById('finish-button-container');
   if (!finishContainer) return;
@@ -897,6 +899,8 @@ async function goToFinalScreen() {
   }
 
   showToast('⏳ Отправка ответов...', 'success');
+
+  // 🔧 Ждём очередь
   await flushAnswers();
   if (pendingAnswers.length > 0) await flushAnswers();
 
@@ -905,7 +909,17 @@ async function goToFinalScreen() {
     if (!ok) return;
   }
 
-  showFinalScreen();
+  // 🔧 Синхронизация с БД перед подсчётом
+  await loadMyAnswers();
+  await flushAnswers();
+
+  const dbCount = Object.keys(myAnswers).length;
+  if (dbCount < total) {
+    const ok = confirm('⚠️ В БД только ' + dbCount + ' из ' + total + ' ответов. Завершить?');
+    if (!ok) return;
+  }
+
+  await showFinalScreen();
 }
 
 function nextQuestion() {
@@ -946,9 +960,15 @@ function getRank(percent) {
   return { title: '👑 Повелитель пикселей и UX', desc: 'Абсолютный чемпион «Битвы интерфейсов»! Ни одного бага, идеальный адаптив и стопроцентное попадание во все вопросы.' };
 }
 
-function showFinalScreen() {
+async function showFinalScreen() {
   if (_finalScreenShown) return;
   _finalScreenShown = true;
+
+  // 🔧 Синхронизация с БД перед подсчётом
+  if (!quizFinished && supabaseClient && myCode) {
+    await loadMyAnswers();
+  }
+
   quizFinished = true;
   localStorage.setItem('iq_finished', 'true');
 
