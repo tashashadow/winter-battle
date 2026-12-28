@@ -303,16 +303,35 @@ function getDeviceId() {
 function safeParseJSON(str, fallback) {
   try {
     const v = JSON.parse(str);
-    return v ?? fallback;
+    return (v === null || v === undefined) ? fallback : v;
   } catch (e) { return fallback; }
 }
 
+// 🔧 Без .finally — совместимо со старыми WebView/Safari
 function withTimeout(promise, ms, errMsg) {
-  let timer;
-  return Promise.race([
-    promise.finally(() => clearTimeout(timer)),
-    new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(errMsg || 'Таймаут запроса')), ms); })
-  ]);
+  return new Promise(function(resolve, reject) {
+    let settled = false;
+    const timer = setTimeout(function() {
+      if (settled) return;
+      settled = true;
+      reject(new Error(errMsg || 'Таймаут запроса'));
+    }, ms);
+
+    const handle = function(fn) {
+      return function(arg) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(arg);
+      };
+    };
+
+    if (promise && typeof promise.then === 'function') {
+      promise.then(handle(resolve), handle(reject));
+    } else {
+      handle(resolve)(promise);
+    }
+  });
 }
 
 // ============================================
@@ -328,7 +347,9 @@ function restoreOrGenerateShuffle() {
 
     const validShuffle = Array.isArray(parsedShuffle)
       && parsedShuffle.length === QUESTIONS.length
-      && parsedShuffle.every(q => q && typeof q.text === 'string' && Array.isArray(q.options) && q.options.length === 4);
+      && parsedShuffle.every(function(q) {
+        return q && typeof q.text === 'string' && Array.isArray(q.options) && q.options.length === 4;
+      });
 
     const validOptions = parsedOptions
       && typeof parsedOptions === 'object'
@@ -348,20 +369,24 @@ function restoreOrGenerateShuffle() {
 }
 
 function shuffleQuestions() {
-  shuffledQuestions = [...QUESTIONS];
+  shuffledQuestions = QUESTIONS.slice();
   for (let i = shuffledQuestions.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [shuffledQuestions[i], shuffledQuestions[j]] = [shuffledQuestions[j], shuffledQuestions[i]];
+    const tmp = shuffledQuestions[i];
+    shuffledQuestions[i] = shuffledQuestions[j];
+    shuffledQuestions[j] = tmp;
   }
 }
 
 function generateOptionShuffles() {
   optionShuffleMaps = {};
-  shuffledQuestions.forEach((q, idx) => {
-    const indices = q.options.map((_, i) => i);
+  shuffledQuestions.forEach(function(q, idx) {
+    const indices = q.options.map(function(_, i) { return i; });
     for (let i = indices.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      [indices[i], indices[j]] = [indices[j], indices[i]];
+      const tmp = indices[i];
+      indices[i] = indices[j];
+      indices[j] = tmp;
     }
     optionShuffleMaps[idx] = indices;
   });
@@ -383,7 +408,7 @@ function initSupabase() {
     myName = ACCESS_CODES[myCode];
     restoreOrGenerateShuffle();
 
-    if (VIP_CODES.includes(myCode)) {
+    if (VIP_CODES.indexOf(myCode) !== -1) {
       isHost = true; isAdmin = true;
       document.getElementById('admin-panel').style.display = 'block';
       showScreen('screen-results');
@@ -391,16 +416,16 @@ function initSupabase() {
       isHost = false; isAdmin = false;
 
       const savedStart = localStorage.getItem('iq_start_time');
-      if (savedStart) quizStartTime = parseInt(savedStart);
+      if (savedStart) quizStartTime = parseInt(savedStart, 10);
 
-      loadMyAnswers().then(() => {
+      loadMyAnswers().then(function() {
         const savedFinished = localStorage.getItem('iq_finished');
         if (savedFinished === 'true') {
           console.log('🔄 Restoring finished state');
           showFinalScreen();
           return;
         }
-        const savedQuestion = parseInt(localStorage.getItem('iq_last_question') || '1');
+        const savedQuestion = parseInt(localStorage.getItem('iq_last_question') || '1', 10);
         if (savedQuestion >= 1 && savedQuestion <= shuffledQuestions.length) {
           currentQuestionIndex = savedQuestion - 1;
         } else {
@@ -412,8 +437,6 @@ function initSupabase() {
     }
   }
 
-  // ⚠️ Realtime отключён — Cloudflare режет WebSocket (__cf_bm).
-  // Рейтинг обновляется кнопкой и polling'ом для ведущего.
   console.log('ℹ️ Realtime отключён (обновление рейтинга — кнопкой/поллингом)');
 }
 
@@ -430,7 +453,7 @@ async function loadMyAnswers() {
     );
     if (res.error) { console.error('❌ loadMyAnswers error:', res.error); return false; }
     myAnswers = {};
-    (res.data || []).forEach(a => {
+    (res.data || []).forEach(function(a) {
       if (a.question_number > 0) myAnswers[a.question_number] = a.answer;
     });
     updateProgress();
@@ -441,7 +464,7 @@ async function loadMyAnswers() {
   }
 }
 
-async function loadAllAnswers(force = false) {
+async function loadAllAnswers(force) {
   if (!supabaseClient) { lastLoadFailed = true; return false; }
   const now = Date.now();
   if (!force && (now - lastLoadTime < MIN_LOAD_INTERVAL)) {
@@ -523,20 +546,19 @@ async function submitCode() {
 
   restoreOrGenerateShuffle();
 
-  if (VIP_CODES.includes(code)) {
+  if (VIP_CODES.indexOf(code) !== -1) {
     isHost = true; isAdmin = true;
     document.getElementById('admin-panel').style.display = 'block';
-    showToast(`🎮 ${myName} — режим ведущего!`, 'success');
+    showToast('🎮 ' + myName + ' — режим ведущего!', 'success');
     showScreen('screen-results');
     return;
   }
 
   isHost = false; isAdmin = false;
-  showToast(`⚡ ${myName} готов к баттлу!`, 'success');
+  showToast('⚡ ' + myName + ' готов к баттлу!', 'success');
 
   await loadMyAnswers();
 
-  // Если баттл уже завершён — показываем финал
   if (localStorage.getItem('iq_finished') === 'true') {
     console.log('🔄 submitCode: уже завершено, показываем финал');
     showFinalScreen();
@@ -544,9 +566,9 @@ async function submitCode() {
   }
 
   const savedStart = localStorage.getItem('iq_start_time');
-  if (savedStart) quizStartTime = parseInt(savedStart);
+  if (savedStart) quizStartTime = parseInt(savedStart, 10);
 
-  const savedQ = parseInt(localStorage.getItem('iq_last_question') || '1');
+  const savedQ = parseInt(localStorage.getItem('iq_last_question') || '1', 10);
   const startIdx = (savedQ >= 1 && savedQ <= shuffledQuestions.length) ? savedQ - 1 : 0;
 
   showScreen('screen-quiz');
@@ -565,7 +587,7 @@ function logout() {
   if (myCode) {
     keysToRemove.push('iq_shuffle_' + myCode, 'iq_options_' + myCode);
   }
-  keysToRemove.forEach(k => localStorage.removeItem(k));
+  keysToRemove.forEach(function(k) { localStorage.removeItem(k); });
 
   myCode = null;
   myName = null;
@@ -596,26 +618,26 @@ function renderQuestion(index) {
     console.error('❌ Нет map для вопроса', index);
     return;
   }
-  const answered = myAnswers[index+1] !== undefined;
+  const answered = myAnswers[index + 1] !== undefined;
 
-  let html = `<div class="question-card">
-    <div><span class="question-number">Вопрос ${index+1}/${shuffledQuestions.length}</span></div>
-    <div class="question-text">${q.text}</div>
-    <div class="options">`;
+  let html = '<div class="question-card">'
+    + '<div><span class="question-number">Вопрос ' + (index + 1) + '/' + shuffledQuestions.length + '</span></div>'
+    + '<div class="question-text">' + q.text + '</div>'
+    + '<div class="options">';
 
-  shuffledOrder.forEach((origIdx) => {
-    const isThisAnswer = myAnswers[index+1] === String(origIdx);
+  shuffledOrder.forEach(function(origIdx) {
+    const isThisAnswer = myAnswers[index + 1] === String(origIdx);
     let cls = 'option';
     if (answered) {
       cls += ' disabled';
       if (isThisAnswer) cls += ' selected';
     }
-    html += `<button class="${cls}" data-orig="${origIdx}" onclick="selectAnswer(${index+1}, ${origIdx})" ${answered ? 'disabled' : ''}>${q.options[origIdx]}</button>`;
+    html += '<button class="' + cls + '" data-orig="' + origIdx + '" onclick="selectAnswer(' + (index + 1) + ', ' + origIdx + ')"' + (answered ? ' disabled' : '') + '>' + q.options[origIdx] + '</button>';
   });
 
-  html += `</div>
-    <div class="answer-locked" id="answer-locked" style="${answered ? 'display:block' : ''}">✅ Ответ зафиксирован</div>
-  </div>`;
+  html += '</div>'
+    + '<div class="answer-locked" id="answer-locked" style="' + (answered ? 'display:block' : '') + '">✅ Ответ зафиксирован</div>'
+    + '</div>';
 
   container.innerHTML = html;
   updateProgress();
@@ -623,7 +645,7 @@ function renderQuestion(index) {
 }
 
 function blockOptions(answerIndex) {
-  document.querySelectorAll('.option').forEach(btn => {
+  document.querySelectorAll('.option').forEach(function(btn) {
     btn.classList.add('disabled');
     btn.setAttribute('disabled', 'disabled');
     if (btn.dataset.orig === String(answerIndex)) btn.classList.add('selected');
@@ -633,7 +655,7 @@ function blockOptions(answerIndex) {
 }
 
 function unblockOptions() {
-  document.querySelectorAll('.option').forEach(btn => {
+  document.querySelectorAll('.option').forEach(function(btn) {
     btn.classList.remove('disabled', 'selected');
     btn.removeAttribute('disabled');
   });
@@ -650,12 +672,15 @@ async function selectAnswer(qNum, answerIndex) {
   if (!q) return;
   const isCorrect = answerIndex === q.correct;
 
-  const prevAnswers = { ...myAnswers };
+  // Копия (ES5-совместимо)
+  const prevAnswers = {};
+  Object.keys(myAnswers).forEach(function(k) { prevAnswers[k] = myAnswers[k]; });
+
   myAnswers[qNum] = String(answerIndex);
   updateProgress();
   blockOptions(answerIndex);
 
-  const idemKey = `${myCode}:${qNum}`;
+  const idemKey = myCode + ':' + qNum;
 
   try {
     const res = await withTimeout(
@@ -758,7 +783,7 @@ function updateProgress() {
   const pf = document.getElementById('progress-fill');
   if (pc) pc.textContent = answered;
   if (pt) pt.textContent = total;
-  if (pf) pf.style.width = `${(answered / total) * 100}%`;
+  if (pf) pf.style.width = ((answered / total) * 100) + '%';
 }
 
 // ============================================
@@ -779,21 +804,24 @@ function showFinalScreen() {
   localStorage.setItem('iq_finished', 'true');
 
   const total = shuffledQuestions.length || QUESTIONS.length;
-  const correct = Object.entries(myAnswers).filter(([qNum, answer]) => {
-    const q = shuffledQuestions[parseInt(qNum) - 1];
-    return q && parseInt(answer) === q.correct;
-  }).length;
+  let correct = 0;
+  Object.keys(myAnswers).forEach(function(qNumStr) {
+    const qNum = parseInt(qNumStr, 10);
+    const q = shuffledQuestions[qNum - 1];
+    if (q && parseInt(myAnswers[qNumStr], 10) === q.correct) correct++;
+  });
 
   const percent = total > 0 ? Math.round((correct / total) * 100) : 0;
   const rank = getRank(percent);
 
-  document.getElementById('final-correct').textContent = `${correct} из ${total} (${percent}%)`;
+  document.getElementById('final-correct').textContent = correct + ' из ' + total + ' (' + percent + '%)';
 
   if (quizStartTime) {
     const elapsed = Math.floor((Date.now() - quizStartTime) / 1000);
     const minutes = Math.floor(elapsed / 60);
     const seconds = elapsed % 60;
-    document.getElementById('final-time').textContent = `${minutes}:${seconds.toString().padStart(2, '0')}`;
+    const secStr = seconds < 10 ? '0' + seconds : String(seconds);
+    document.getElementById('final-time').textContent = minutes + ':' + secStr;
 
     if (localStorage.getItem('iq_finished_inserted') !== 'true' && supabaseClient) {
       localStorage.setItem('iq_finished_inserted', 'true');
@@ -805,13 +833,13 @@ function showFinalScreen() {
         answer: 'finished',
         is_correct: false,
         points: elapsed,
-        idempotency_key: `${myCode}:0`
-      }).then(({ error }) => {
-        if (error && error.code !== '23505') {
-          console.error('❌ Finish insert error:', error);
+        idempotency_key: myCode + ':0'
+      }).then(function(res) {
+        if (res.error && res.error.code !== '23505') {
+          console.error('❌ Finish insert error:', res.error);
           localStorage.removeItem('iq_finished_inserted');
         }
-      }).catch(err => {
+      }).catch(function(err) {
         console.error('❌ Finish exception:', err);
         localStorage.removeItem('iq_finished_inserted');
       });
@@ -829,12 +857,12 @@ function showFinalScreen() {
 // ============================================
 function showAnswers() {
   const container = document.getElementById('answers-container');
-  container.innerHTML = QUESTIONS.map((q, i) => {
+  container.innerHTML = QUESTIONS.map(function(q, i) {
     const correctAnswer = q.options[q.correct];
-    return `<div class="answer-item">
-      <div class="answer-question">${i+1}. ${q.text}</div>
-      <div class="answer-correct">✅ ${correctAnswer}</div>
-    </div>`;
+    return '<div class="answer-item">'
+      + '<div class="answer-question">' + (i + 1) + '. ' + q.text + '</div>'
+      + '<div class="answer-correct">✅ ' + correctAnswer + '</div>'
+      + '</div>';
   }).join('');
   showScreen('screen-answers');
 }
@@ -843,13 +871,14 @@ function showAnswers() {
 // 🏆 РЕЙТИНГ
 // ============================================
 function calculateScores() {
-  const asc = [...allAnswers].reverse();
+  // allAnswers отсортирован desc по answered_at → переворачиваем, чтобы ранние были первыми
+  const asc = allAnswers.slice().reverse();
 
   const perStudent = {};
   const times = {};
 
-  asc.forEach(a => {
-    if (VIP_CODES.includes(a.access_code)) return;
+  asc.forEach(function(a) {
+    if (VIP_CODES.indexOf(a.access_code) !== -1) return;
 
     if (a.question_number === 0 && a.answer === 'finished') {
       if (!times[a.access_code] || a.points < times[a.access_code]) {
@@ -874,31 +903,36 @@ function calculateScores() {
     }
   });
 
-  Object.values(perStudent).forEach(st => {
-    st.isCorrectByQ.forEach((v, q) => { if (v) st.correctSet.add(q); });
+  Object.keys(perStudent).forEach(function(code) {
+    const st = perStudent[code];
+    st.isCorrectByQ.forEach(function(v, q) { if (v) st.correctSet.add(q); });
   });
 
   const totalQ = QUESTIONS.length;
-  let ranked = Object.entries(perStudent)
-    .filter(([code, s]) => s.answeredSet.size > 0)
-    .map(([code, s]) => ({
-      name: s.name,
-      correct: s.correctSet.size,
-      answered: s.answeredSet.size,
-      time: times[code] || null
-    }))
-    .sort((a, b) => {
+  let ranked = Object.keys(perStudent)
+    .filter(function(code) { return perStudent[code].answeredSet.size > 0; })
+    .map(function(code) {
+      const s = perStudent[code];
+      return {
+        name: s.name,
+        correct: s.correctSet.size,
+        answered: s.answeredSet.size,
+        time: times[code] !== undefined ? times[code] : null
+      };
+    })
+    .sort(function(a, b) {
       if (b.correct !== a.correct) return b.correct - a.correct;
-      if (a.time && b.time) return a.time - b.time;
-      if (a.time) return -1;
-      if (b.time) return 1;
+      if (a.time !== null && b.time !== null) return a.time - b.time;
+      if (a.time !== null) return -1;
+      if (b.time !== null) return 1;
       return 0;
     });
 
-  const finished = ranked.filter(r => r.time !== null && r.answered >= totalQ);
+  const finished = ranked.filter(function(r) { return r.time !== null && r.answered >= totalQ; });
   if (finished.length > 0) {
-    const fastest = finished.reduce((min, r) => r.time < min.time ? r : min, finished[0]);
-    ranked.forEach(r => { r.isFastest = (r.name === fastest.name); });
+    let fastest = finished[0];
+    finished.forEach(function(r) { if (r.time < fastest.time) fastest = r; });
+    ranked.forEach(function(r) { r.isFastest = (r.name === fastest.name); });
   }
 
   return ranked;
@@ -913,28 +947,34 @@ function renderLeaderboard() {
     if (lastLoadFailed) {
       msg = '⚠️ Не удалось загрузить рейтинг.<br>Проверь RLS-политики SELECT в Supabase (таблица quiz_answers) и интернет.';
     }
-    container.innerHTML = `<p style="text-align:center; color:#aaa; padding:40px; line-height:1.6;">${msg}</p>`;
+    container.innerHTML = '<p style="text-align:center; color:#aaa; padding:40px; line-height:1.6;">' + msg + '</p>';
     return;
   }
 
-  const maxCorrect = scores[0]?.correct || 1;
+  const maxCorrect = scores[0] && scores[0].correct ? scores[0].correct : 1;
   const medals = ['🥇', '🥈', '🥉'];
   const totalQ = QUESTIONS.length;
 
-  container.innerHTML = scores.map((s, i) => {
+  container.innerHTML = scores.map(function(s, i) {
     const cls = i === 0 ? 'top1' : i === 1 ? 'top2' : i === 2 ? 'top3' : '';
     const pct = (s.correct / maxCorrect) * 100;
     const speedBadge = s.isFastest ? '<span class="speed-badge">⚡ САМЫЙ БЫСТРЫЙ</span>' : '';
-    const timeText = s.time ? ` | ⏱ ${Math.floor(s.time/60)}:${(s.time%60).toString().padStart(2,'0')}` : '';
-    return `<div class="leader-item ${cls}">
-      <div class="leader-rank">${medals[i] || `#${i+1}`}</div>
-      <div style="flex:1;">
-        <div class="leader-name">${s.name}${speedBadge}</div>
-        <div style="font-size:12px; color:#aaa; margin-top:4px;">Правильных: ${s.correct} / ${Math.max(s.answered, totalQ)}${timeText}</div>
-        <div class="leader-bar"><div class="leader-bar-fill" style="width:${pct}%"></div></div>
-      </div>
-      <div class="leader-score">${s.correct}</div>
-    </div>`;
+    let timeText = '';
+    if (s.time !== null) {
+      const mm = Math.floor(s.time / 60);
+      const ss = s.time % 60;
+      timeText = ' | ⏱ ' + mm + ':' + (ss < 10 ? '0' + ss : ss);
+    }
+    const denom = Math.max(s.answered, totalQ);
+    return '<div class="leader-item ' + cls + '">'
+      + '<div class="leader-rank">' + (medals[i] || '#' + (i + 1)) + '</div>'
+      + '<div style="flex:1;">'
+      + '<div class="leader-name">' + s.name + speedBadge + '</div>'
+      + '<div style="font-size:12px; color:#aaa; margin-top:4px;">Правильных: ' + s.correct + ' / ' + denom + timeText + '</div>'
+      + '<div class="leader-bar"><div class="leader-bar-fill" style="width:' + pct + '%"></div></div>'
+      + '</div>'
+      + '<div class="leader-score">' + s.correct + '</div>'
+      + '</div>';
   }).join('');
 }
 
@@ -945,8 +985,8 @@ function updateResponders() {
 
   const answeredSets = {};
   const finished = {};
-  allAnswers.forEach(a => {
-    if (VIP_CODES.includes(a.access_code)) return;
+  allAnswers.forEach(function(a) {
+    if (VIP_CODES.indexOf(a.access_code) !== -1) return;
     if (a.question_number === 0 && a.answer === 'finished') {
       finished[a.access_code] = true;
       return;
@@ -955,22 +995,22 @@ function updateResponders() {
     answeredSets[a.access_code].add(a.question_number);
   });
 
-  const students = Object.entries(ACCESS_CODES)
-    .filter(([code]) => !VIP_CODES.includes(code))
-    .map(([code, name]) => ({ code, name }));
+  const students = Object.keys(ACCESS_CODES)
+    .filter(function(code) { return VIP_CODES.indexOf(code) === -1; })
+    .map(function(code) { return { code: code, name: ACCESS_CODES[code] }; });
 
-  const finishedCount = students.filter(s => finished[s.code]).length;
-  countEl.textContent = `${finishedCount}/${students.length} завершили`;
+  const finishedCount = students.filter(function(s) { return finished[s.code]; }).length;
+  countEl.textContent = finishedCount + '/' + students.length + ' завершили';
 
   const totalQ = QUESTIONS.length;
-  grid.innerHTML = students.map(s => {
+  grid.innerHTML = students.map(function(s) {
     const count = answeredSets[s.code] ? answeredSets[s.code].size : 0;
     const isFinished = finished[s.code];
-    return `<div class="responder ${isFinished ? 'answered' : ''}">
-      <div class="responder-lamp"></div>
-      <span>${s.name}</span>
-      <span class="responder-progress">${isFinished ? '✅' : count+'/'+totalQ}</span>
-    </div>`;
+    return '<div class="responder ' + (isFinished ? 'answered' : '') + '">'
+      + '<div class="responder-lamp"></div>'
+      + '<span>' + s.name + '</span>'
+      + '<span class="responder-progress">' + (isFinished ? '✅' : count + '/' + totalQ) + '</span>'
+      + '</div>';
   }).join('');
 }
 
@@ -980,9 +1020,9 @@ function updateResponders() {
 function startHostPolling() {
   stopHostPolling();
   if (!isHost) return;
-  _hostPollTimer = setInterval(() => {
+  _hostPollTimer = setInterval(function() {
     if (document.getElementById('screen-results').classList.contains('active')) {
-      loadAllAnswers(true).then(ok => {
+      loadAllAnswers(true).then(function(ok) {
         if (ok) {
           renderLeaderboard();
           updateResponders();
@@ -998,16 +1038,24 @@ function stopHostPolling() {
 
 async function refreshLeaderboard(ev) {
   if (!supabaseClient) return showToast('❌ Нет соединения', 'error');
-  const btn = ev?.target || document.querySelector('[onclick*="refreshLeaderboard"]');
+
+  // 🔧 Без ?. — совместимость со старыми браузерами
+  const btn = (ev && ev.target) || document.querySelector('[onclick*="refreshLeaderboard"]');
   const originalText = btn ? btn.textContent : '';
   if (btn) { btn.textContent = '⏳ Загрузка...'; btn.disabled = true; }
+
   try {
     const ok = await loadAllAnswers(true);
     if (ok) {
       renderLeaderboard();
       updateResponders();
       showToast('✅ Обновлено! Записей: ' + allAnswers.length, 'success');
+    } else {
+      showToast('⚠️ Не удалось загрузить рейтинг', 'error');
     }
+  } catch (e) {
+    console.error('❌ refreshLeaderboard:', e);
+    showToast('❌ Ошибка: ' + (e.message || 'неизвестно'), 'error');
   } finally {
     if (btn) { btn.textContent = originalText; btn.disabled = false; }
   }
@@ -1032,11 +1080,11 @@ async function forceReset() {
       const key = localStorage.key(i);
       if (key && (key === 'iq_last_question' || key === 'iq_finished' ||
           key === 'iq_finished_inserted' || key === 'iq_start_time' ||
-          key.startsWith('iq_shuffle_') || key.startsWith('iq_options_'))) {
+          key.indexOf('iq_shuffle_') === 0 || key.indexOf('iq_options_') === 0)) {
         keysToRemove.push(key);
       }
     }
-    keysToRemove.forEach(k => localStorage.removeItem(k));
+    keysToRemove.forEach(function(k) { localStorage.removeItem(k); });
 
     if (myCode) {
       shuffleQuestions();
@@ -1084,12 +1132,12 @@ function launchConfetti() {
     c.style.animationDuration = (Math.random() * 2 + 2) + 's';
     c.style.animationDelay = Math.random() * 2 + 's';
     document.body.appendChild(c);
-    setTimeout(() => c.remove(), 5000);
+    setTimeout(function() { c.remove(); }, 5000);
   }
 }
 
 async function showScreen(id) {
-  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  document.querySelectorAll('.screen').forEach(function(s) { s.classList.remove('active'); });
   document.getElementById(id).classList.add('active');
 
   if (id === 'screen-results') {
@@ -1105,11 +1153,11 @@ async function showScreen(id) {
   }
 }
 
-function showToast(msg, type = '') {
+function showToast(msg, type) {
   const t = document.getElementById('toast');
   t.textContent = msg;
-  t.className = 'toast show ' + type;
-  setTimeout(() => t.classList.remove('show'), 3000);
+  t.className = 'toast show ' + (type || '');
+  setTimeout(function() { t.classList.remove('show'); }, 3000);
 }
 
 // ============================================
